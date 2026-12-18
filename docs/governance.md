@@ -57,6 +57,28 @@ A gate node is any node whose kind is in `gate_node_kinds` (default:
 `wait_for_event`, the human-approval pause). The check is path-based: a side
 edge that goes around the gate is caught.
 
+A path is an edge **or a read of the shared run state**. Nodes write to one state
+that later nodes can read without an edge from the writer, so the state-changing
+rule also follows those reads:
+
+- `llm_call`, `spawn_subagent` and a `parallel_map` of `llm_call` see the whole
+  state. Other kinds read only the keys they name (`inputs`, `input_keys`,
+  `content_key`, `decision_key`, `over`, `inputs_from`, `reference_key`).
+- A read counts if the reader can run after the writer, unless every route to the
+  reader passes a gate that comes after the writer. A node with several incoming
+  edges runs once per distinct path length, so its last run is what counts.
+
+So an LLM step on a parallel branch that runs after a tool call needs a gate
+before its text reaches a state-changing node. To fix a denied plan, put that
+branch behind the gate, or start it in the same step as the tool call.
+
+**Why the gate and not the runtime.** The alternative was to show each node only
+its declared `inputs`. That would change the prompt of LLM nodes in every run,
+with or without a policy: 33 of the 141 distinct valid plans in this repo's docs
+and tests rely on undeclared context, including two of the router templates. The
+stricter gate denied none of them, and it only affects hosts that configure
+state-changing classes or kinds.
+
 ```python
 from app.models import NodeKind
 from dynamic_subgraphs import ExecutionPolicy
@@ -259,7 +281,11 @@ calls from before and after the pause.
 
 - Data flow is checked inside one graph. A parent's tool output passed to a
   child through `inputs_from` isn't traced across the boundary, but the child's
-  own plan is still gated.
+  own plan is still gated. In the other direction, a `spawn_subgraph` or
+  `gauntlet` node doesn't count as a tool node, though its child may call tools:
+  gate its result yourself, or leave those kinds out of `allowed_node_kinds`.
+- The state-read rule describes the built-in runners. A custom runner for a
+  keyed kind that reads other state keys isn't traced.
 - Node `params.model` is checked by policy, but the built-in LLM runners use the
   run's role model. A pinned model can only make the gate stricter: it must be
   in `allowed_models`, and it can raise the cost bound but never lower it.

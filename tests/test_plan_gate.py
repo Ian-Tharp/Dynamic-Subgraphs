@@ -287,6 +287,128 @@ def test_state_changing_node_kind_is_protected(make_node, chain) -> None:
     assert "ungated_tool_to_state_change" in _codes(check_plan_policy(spec, policy))
 
 
+PROTECT_ARTIFACTS = ExecutionPolicy(
+    state_changing_node_kinds=frozenset({NodeKind.EMIT_ARTIFACT})
+)
+
+
+@pytest.fixture
+def flow_spec(make_node, make_edge):
+    """Wire `search`, `approve`, `emit` and LLM nodes (any other name) by edges.
+
+    Every node writes a key named after itself, and `emit` publishes `key`.
+    """
+
+    def _spec(key: str, *edges: str) -> GraphSpec:
+        pairs = [edge.split(">") for edge in edges]
+        ids = dict.fromkeys(x for pair in pairs for x in pair)
+        special = {
+            "search": (NodeKind.TOOL_CALL, {"tool_name": "web_search"}),
+            "approve": (NodeKind.WAIT_FOR_EVENT, {"event_type": "approval"}),
+            "emit": (NodeKind.EMIT_ARTIFACT, {"name": "r", "content_key": key}),
+        }
+        nodes = [
+            make_node(x, *special[x][:1], outputs=[x], params=special[x][1])
+            if x in special
+            else make_node(x, outputs=[x])
+            for x in ids
+            if x not in ("START", "END")
+        ]
+        return GraphSpec(
+            graph_id="g",
+            goal="t",
+            nodes=nodes,
+            edges=[make_edge(a, b) for a, b in pairs],
+        )
+
+    return _spec
+
+
+@pytest.mark.parametrize(
+    ("key", "edges"),
+    [
+        # `emit` names the tool's key from a branch with no edge from the tool.
+        ("search", ["START>search", "search>END", "START>a", "a>emit", "emit>END"]),
+        # An LLM node on another branch sees all state, so its text is tainted.
+        (
+            "b",
+            ["START>search", "search>END", "START>a", "a>b", "b>emit", "emit>END"],
+        ),
+        # `emit` runs once per path length: the route through `a` skips the gate.
+        (
+            "search",
+            [
+                "START>search",
+                "search>approve",
+                "approve>emit",
+                "START>a",
+                "a>emit",
+                "emit>END",
+            ],
+        ),
+        # `b` runs before the search, and again after it.
+        (
+            "b",
+            [
+                "START>b",
+                "b>search",
+                "search>END",
+                "START>a",
+                "a>c",
+                "c>b",
+                "b>emit",
+                "emit>END",
+            ],
+        ),
+    ],
+)
+def test_tool_output_read_from_shared_state_is_denied(flow_spec, key, edges) -> None:
+    report = check_plan_policy(flow_spec(key, *edges), PROTECT_ARTIFACTS)
+
+    assert _codes(report) == {"ungated_tool_to_state_change"}
+    assert report.repairable
+
+
+@pytest.mark.parametrize(
+    ("key", "edges"),
+    [
+        # Same superstep: `a` can't see what `search` is still writing.
+        ("a", ["START>search", "search>END", "START>a", "a>emit", "emit>END"]),
+        # The published text was written before the search ran.
+        (
+            "b",
+            ["START>a", "a>b", "b>emit", "emit>END", "b>c", "c>search", "search>END"],
+        ),
+        # Everything after the search waits for the approval.
+        (
+            "b",
+            [
+                "START>a",
+                "a>search",
+                "search>approve",
+                "approve>b",
+                "b>emit",
+                "emit>END",
+            ],
+        ),
+        # Parallel work that joins the approved branch is fine.
+        (
+            "search",
+            [
+                "START>search",
+                "START>a",
+                "search>approve",
+                "a>approve",
+                "approve>emit",
+                "emit>END",
+            ],
+        ),
+    ],
+)
+def test_plans_that_cannot_leak_stay_allowed(flow_spec, key, edges) -> None:
+    assert check_plan_policy(flow_spec(key, *edges), PROTECT_ARTIFACTS).allowed
+
+
 def test_gate_required_class_needs_gate_on_every_path_from_start(
     make_node, chain
 ) -> None:

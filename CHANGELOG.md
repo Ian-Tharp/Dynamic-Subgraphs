@@ -73,6 +73,13 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   model was bounded at the cheap price and passed `max_cost_usd` while the real
   worst case was far higher. Calls are now priced at the routed role model; a
   dearer pin raises the price, an unpriced pin fails closed.
+- **The data-flow gate follows reads of the shared run state.** Nodes can read
+  what another branch wrote without an edge from it, and the gate only followed
+  edges. It now also counts those reads as a path from a tool to a
+  state-changing node. Only policies with `state_changing_classes` or
+  `state_changing_node_kinds` are affected. *Upgrade:* a plan that is now refused
+  with `ungated_tool_to_state_change` needs its gate node before the step that
+  reads the tool's output (see `docs/governance.md`).
 - **Receipts across resume.** `Supervisor.resume` now re-runs the plan gate
   under the current policy (refusing with `policy_denied` if it no longer
   passes), writes the gate's `policy_decision` events back into the resumed

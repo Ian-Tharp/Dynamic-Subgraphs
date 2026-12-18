@@ -13,7 +13,8 @@ against the host ``ExecutionPolicy`` before anything runs:
 ``data_flow``
     forbidden edges: output of any tool may not reach a state-changing tool or
     node unless a gate node (``wait_for_event`` by default) sits on every path
-    in between; tools in a gate-required class need a gate on every path from
+    in between. A path is an edge, or a read of the shared run state by a node
+    that can run after the writer; tools in a gate-required class need a gate on every path from
     START.
 ``catalog``
     in catalog mode, the plan must be a filled approved entry.
@@ -34,6 +35,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from graphlib import TopologicalSorter
 from typing import Any
 
 from app.errors import DynamicSubgraphsError
@@ -227,6 +229,95 @@ def _longest_chain(adj: dict[str, list[str]], node_ids: set[str]) -> int:
         return 0
 
 
+# Params that name a run-state key the node's runner reads.
+_STATE_KEY_PARAMS = (
+    "input_keys",
+    "content_key",
+    "decision_key",
+    "over",
+    "inputs_from",
+    "reference_key",
+)
+# Kinds whose runners read only the keys above. Every other kind (the LLM kinds)
+# is given the whole run state, declared `inputs` or not.
+_KEYED_READ_KINDS = frozenset(
+    {
+        NodeKind.TOOL_CALL,
+        NodeKind.REDUCE,
+        NodeKind.BRANCH,
+        NodeKind.WAIT_FOR_EVENT,
+        NodeKind.EMIT_ARTIFACT,
+        NodeKind.SPAWN_SUBGRAPH,
+        NodeKind.GAUNTLET,
+    }
+)
+
+
+def _reads(node: NodeSpec) -> set[str] | None:
+    """Run-state keys a node can read; None means all of them."""
+    if any(
+        kind not in _KEYED_READ_KINDS
+        for kind in node.executed_kinds
+        if kind != NodeKind.PARALLEL_MAP
+    ):
+        return None
+    keys = set(node.inputs)
+    for name in _STATE_KEY_PARAMS:
+        value = node.params.get(name)
+        keys.update([value] if isinstance(value, str) else value or ())
+    return keys
+
+
+def _steps(spec: GraphSpec, node_ids: set[str]) -> dict[str, tuple[int, int]]:
+    """First and last superstep each node can run in. Raises on a cycle.
+
+    The compiler adds every edge on its own, so a node with several incoming
+    edges runs once per distinct path length, not once after all of them.
+    """
+    preds: dict[str, set[str]] = {n: set() for n in node_ids}
+    for edge in spec.edges:
+        if edge.to in node_ids and edge.from_ in node_ids | {SPECIAL_NODE_START}:
+            preds[edge.to].add(edge.from_)
+    # A parallel_map takes up to three supersteps: dispatch, workers, join.
+    length = {n.id: 3 if n.kind == NodeKind.PARALLEL_MAP else 1 for n in spec.nodes}
+    steps = {SPECIAL_NODE_START: (0, 0)}
+    for nid in TopologicalSorter(preds).static_order():
+        before = [p for p in preds.get(nid, ()) if p in steps]
+        if before:  # else it's START, or a node that never runs
+            steps[nid] = (
+                min(steps[p][0] for p in before) + 1,
+                max(steps[p][1] + length.get(p, 1) for p in before),
+            )
+    return steps
+
+
+def _with_state_reads(
+    spec: GraphSpec, adj: dict[str, list[str]], gates: set[str]
+) -> dict[str, list[str]]:
+    """``adj`` plus a writer -> reader edge for every ungated shared-state read.
+
+    A reader needs no edge from the writer: it sees whatever has been written by
+    the time it runs. The read is ungated unless every route to the reader
+    passes a gate that comes after the writer.
+    """
+    steps = _steps(spec, {n.id for n in spec.nodes})
+    flows = defaultdict(list, {src: list(dst) for src, dst in adj.items()})
+    for writer in spec.nodes:
+        if not writer.outputs or writer.id not in steps:
+            continue
+        later_gates = gates & _reachable(adj, writer.id, blocked=set())
+        ungated = _reachable(adj, SPECIAL_NODE_START, blocked=later_gates)
+        for reader in spec.nodes:
+            if reader.id == writer.id or reader.id not in ungated:
+                continue
+            keys = _reads(reader)
+            if keys is not None and keys.isdisjoint(writer.outputs):
+                continue
+            if steps[writer.id][0] < steps[reader.id][1]:
+                flows[writer.id].append(reader.id)
+    return flows
+
+
 # ---------------------------------------------------------------------------
 # gates
 # ---------------------------------------------------------------------------
@@ -365,18 +456,21 @@ def _gate_data_flow(spec: GraphSpec, policy: ExecutionPolicy) -> GateDecision:
 
     sinks = [n for n in spec.nodes if is_state_changing(n) and n.id not in gates]
     sources = [n for n in spec.nodes if node_tools(n)]
+    flows = _with_state_reads(spec, adj, gates) if sinks and sources else adj
     for sink in sinks:
         for src in sources:
             if src.id == sink.id:
                 continue
-            if sink.id in _reachable(adj, src.id, blocked=gates):
+            if sink.id in _reachable(flows, src.id, blocked=gates):
                 out.append(
                     PolicyViolation(
                         "data_flow",
                         "ungated_tool_to_state_change",
                         f"output of tool node '{src.id}' can reach state-changing "
                         f"node '{sink.id}' without passing a gate node "
-                        f"({', '.join(sorted(k.value for k in policy.gate_node_kinds)) or 'none configured'})",
+                        f"({', '.join(sorted(k.value for k in policy.gate_node_kinds)) or 'none configured'}); "
+                        "nodes that run after a tool can read its output from the "
+                        "shared run state even without an edge",
                         node_id=sink.id,
                         field="edges",
                     )
