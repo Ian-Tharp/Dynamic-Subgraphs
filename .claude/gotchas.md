@@ -19,6 +19,14 @@ Where this matters:
 
 Rule: if you want routing to be exclusive, use `add_conditional_edges`.
 
+### A node with several incoming edges runs once per path length
+
+The compiler calls `add_edge(source, target)` per edge, so LangGraph doesn't
+wait for all sources: `START -> c` plus `START -> a -> b -> c` runs `c` in
+superstep 1 and again in superstep 3. All nodes also share one `values` dict.
+So "ancestor" and "has an edge" say nothing about what a node can see. Reason in
+supersteps, as `_steps` / `_with_state_reads` in `app/governance/plan_gate.py` do.
+
 ### `web_search` provider is environment-dependent
 
 `build_default_search_provider()` (used by `build_grounded_tools`)

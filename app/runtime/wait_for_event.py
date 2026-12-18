@@ -48,7 +48,7 @@ def make_wait_for_event_node(
 
     event_type = str(node.params["event_type"])
     timeout_seconds = node.params.get("timeout_seconds")
-    output_key = node.outputs[0] if node.outputs else f"{node.id}_event"
+    output_key = node.result_key
 
     def wait_fn(state: DynamicRunState) -> dict[str, Any]:
         if run_halted(state):

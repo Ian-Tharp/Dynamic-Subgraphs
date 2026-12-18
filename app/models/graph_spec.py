@@ -22,6 +22,13 @@ class GraphBudget(BaseModel):
     max_fanout: int = Field(default=64, ge=1)
 
 
+# Kinds that write a result even when they declare no `outputs`.
+_UNDECLARED_RESULT_SUFFIX = {
+    NodeKind.PARALLEL_MAP: "_results",
+    NodeKind.WAIT_FOR_EVENT: "_event",
+}
+
+
 class NodeSpec(BaseModel):
     id: str
     kind: NodeKind
@@ -39,6 +46,25 @@ class NodeSpec(BaseModel):
         # on a malformed plan. The registry rejects an unknown child kind.
         child = self.params.get("child_kind")
         return (self.kind, *(k for k in NodeKind if child == k.value))
+
+    @property
+    def result_key(self) -> str | None:
+        """The run-state key this node's result lands in; None if it writes none.
+
+        The runtime and the plan gate both use this, so a key the runtime makes
+        up for an undeclared output is never invisible to the gate.
+        """
+        if self.outputs:
+            return self.outputs[0]
+        suffix = _UNDECLARED_RESULT_SUFFIX.get(self.kind)
+        return f"{self.id}{suffix}" if suffix else None
+
+    @property
+    def slot_prefix(self) -> str | None:
+        """Prefix of the per-item state keys a `parallel_map` writes and joins."""
+        if self.kind != NodeKind.PARALLEL_MAP:
+            return None
+        return f"{self.result_key}__"
 
 
 class EdgeSpec(BaseModel):
