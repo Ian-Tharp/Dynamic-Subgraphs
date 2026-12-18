@@ -13,8 +13,9 @@ from app.api.deps import (
     resolve_chain_decider,
     resolve_run_config,
 )
-from app.api.errors import Conflict, NotFound
+from app.api.errors import NotFound
 from app.api.jobs import Job, JobState
+from app.api.routers.runs import _ensure_unique
 from app.api.schemas import ChainRequest
 
 router = APIRouter(tags=["chains"])
@@ -111,8 +112,7 @@ def create_chain(
     )
     run_id = body.run_id or f"chain-{__import__('uuid').uuid4().hex[:12]}"
     require_valid_run_id(run_id)
-    if ctx.jobs.get(run_id) is not None or ctx.recorder.exists(run_id):
-        raise Conflict(f"chain id already exists: {run_id!r}")
+    _ensure_unique(ctx, run_id)
 
     job = ctx.jobs.create(run_id, kind="chain")
     ctx.jobs.submit(

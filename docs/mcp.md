@@ -94,7 +94,8 @@ Long strings in `response` / `values` / `errors` are clipped to
 on disk; read them with `get_run_file(name="output")`.
 
 A refused request (disallowed planner or model, unsafe or duplicate run id,
-unknown run) comes back as an MCP tool error with the reason. A run that starts
+unknown run) comes back as an MCP tool error with the reason. Ids containing
+`__sg_` or `__gl_`, or ending in `_iter_<n>`, are reserved for child runs. A run that starts
 and then fails is **not** a tool error: you get the status and errors, and the
 failure is recorded.
 

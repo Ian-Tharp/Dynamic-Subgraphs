@@ -136,7 +136,7 @@ All errors serialize as a single envelope via FastAPI exception handlers:
 | `401` | missing/bad bearer when `DS_API_KEY` is set |
 | `421` | the `Host` header isn't in the allowed list |
 | `404` | run / chain / artifact not found |
-| `409` | run_id already exists; run not resumable; another request is resuming this run |
+| `409` | run_id (or one of its child recordings) already exists; run not resumable; another request is resuming this run |
 | `503` | `planner=llm` or `decider=llm` requested but the selected provider is missing required credentials |
 
 ---

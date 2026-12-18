@@ -32,9 +32,11 @@ class ModelRef:
     model: str
     temperature: float | None = None
     base_url: str | None = None
-    api_key: str | None = None
+    # Not in the repr: it ends up in logs and tracebacks, and `extra_kwargs` can
+    # hold secrets too (e.g. auth headers).
+    api_key: str | None = field(default=None, repr=False)
     structured_method: str | None = None
-    extra_kwargs: Mapping[str, Any] = field(default_factory=dict)
+    extra_kwargs: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         provider = self.provider.strip().lower()

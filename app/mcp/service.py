@@ -44,7 +44,7 @@ from app.registry import (
     FORBIDDEN_KINDS,
     default_kind_definitions,
 )
-from app.run_id import validate_run_id
+from app.run_id import refuse_derived_run_id, validate_run_id
 from app.runtime import (
     MissingModelProviderCredential,
     ProviderRegistry,
@@ -61,7 +61,7 @@ RUN_FILES: dict[str, str] = {
     "trace": "trace.jsonl",
     "graph": "graph.mmd",
     "summary": "summary.md",
-    "prompt": "prompt.txt",
+    "prompt": "prompt.md",
     "eval": "eval.json",
     "receipt": "receipt.json",
 }
@@ -258,6 +258,7 @@ class GovernedRunService:
             max_llm_calls=max_llm_calls,
             max_wall_seconds=max_wall_seconds,
         )
+        self._refuse_derived(run_id)
         chosen_id = run_id or _new_run_id()
         with self._claim(chosen_id):
             handler = UsageMetadataCallbackHandler()
@@ -295,6 +296,7 @@ class GovernedRunService:
         self._require_run(run_id)
         config = self._persisted_config(run_id)
         target = new_run_id or f"{run_id}-replay-{uuid.uuid4().hex[:6]}"
+        self._refuse_derived(new_run_id)
         with self._claim(target):
             handler = UsageMetadataCallbackHandler()
             supervisor = self._supervisor(
@@ -449,6 +451,13 @@ class GovernedRunService:
         except ValueError as exc:
             raise GovernanceError(str(exc)) from exc
 
+    @staticmethod
+    def _refuse_derived(run_id: str | None) -> None:
+        try:
+            refuse_derived_run_id(run_id or "")
+        except ValueError as exc:
+            raise GovernanceError(str(exc)) from exc
+
     @contextmanager
     def _claim(self, run_id: str) -> Iterator[None]:
         """Reserve a *fresh* run id for the duration of a run or replay."""
@@ -469,7 +478,7 @@ class GovernedRunService:
         with self._lock:
             if run_id in self._reserved:
                 raise GovernanceError(f"run {run_id!r} is busy in another call")
-            if must_be_new and self.recorder.exists(run_id):
+            if must_be_new and self.recorder.is_taken(run_id):
                 raise GovernanceError(f"run_id already exists: {run_id!r}")
             self._reserved.add(run_id)
         try:
