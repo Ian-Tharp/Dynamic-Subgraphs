@@ -195,6 +195,7 @@ class GovernedRunService:
             "model_allowlist": list(s.model_allowlist),
             "llm_planner_available": s.planner == "llm",
             "policy": _policy_dict(s.policy),
+            "self_approval_allowed": s.allow_self_approval,
             "max_plan_attempts": s.max_plan_attempts,
             "runs_dir": str(self.recorder.root_dir),
             "recording": "always on (every run, including failures)",
@@ -266,9 +267,13 @@ class GovernedRunService:
         return self._payload(result, usage=_usage_dict(handler), policy=policy)
 
     def resume(self, run_id: str, *, event: Any) -> dict[str, Any]:
-        """Feed the awaited event to a paused run and continue it."""
+        """Feed the awaited event to a paused run and continue it.
 
-        self._require_run(run_id)
+        The caller vouches for the event. The MCP server asks a human first,
+        because its caller is usually the agent that started the run.
+        """
+
+        self.require_run(run_id)
         config = self._persisted_config(run_id)
         with self._exclusive(run_id):
             handler = UsageMetadataCallbackHandler()
@@ -287,7 +292,7 @@ class GovernedRunService:
         a plan recorded under looser limits will not replay.
         """
 
-        self._require_run(run_id)
+        self.require_run(run_id)
         config = self._persisted_config(run_id)
         target = new_run_id or f"{run_id}-replay-{uuid.uuid4().hex[:6]}"
         with self._claim(target):
@@ -314,7 +319,7 @@ class GovernedRunService:
     def get_run(self, run_id: str) -> dict[str, Any]:
         """Status, values, errors, and the list of readable files for a run."""
 
-        self._require_run(run_id)
+        self.require_run(run_id)
         run_dir = self.recorder.run_dir(run_id)
         output: dict[str, Any] = {}
         try:
@@ -347,7 +352,7 @@ class GovernedRunService:
             raise GovernanceError(
                 f"unknown run file {name!r}; choose one of {sorted(RUN_FILES)}"
             )
-        self._require_run(run_id)
+        self.require_run(run_id)
         path = self.recorder.run_dir(run_id) / filename
         if not path.is_file():
             raise NotFoundError(f"run {run_id!r} has no {filename}")
@@ -356,7 +361,7 @@ class GovernedRunService:
     def get_artifact(self, run_id: str, name: str) -> str:
         """Read an `emit_artifact` output as text."""
 
-        self._require_run(run_id)
+        self.require_run(run_id)
         try:
             path = self.recorder.artifact_path(run_id, name)
         except ValueError as exc:
@@ -432,7 +437,7 @@ class GovernedRunService:
             max_plan_attempts=self.settings.max_plan_attempts,
         )
 
-    def _require_run(self, run_id: str) -> None:
+    def require_run(self, run_id: str) -> None:
         self._validate_id(run_id)
         if not self.recorder.exists(run_id):
             raise NotFoundError(f"no recorded run {run_id!r}")

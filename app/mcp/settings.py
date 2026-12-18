@@ -42,6 +42,13 @@ def _parse_int(env: Mapping[str, str], name: str, default: int) -> int:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
 
 
+def _parse_bool(env: Mapping[str, str], name: str) -> bool:
+    raw = env.get(name, "").strip().lower()
+    if raw not in ("", "true", "1", "false", "0"):
+        raise ValueError(f"{name} must be true or false, got {raw!r}")
+    return raw in ("true", "1")
+
+
 def _parse_allow_set(env: Mapping[str, str], name: str) -> frozenset[str] | None:
     """Parse a comma-separated allow-set, keeping the policy sentinel contract.
 
@@ -95,6 +102,8 @@ class McpSettings:
     model_allowlist: tuple[str, ...] = ("gpt-5.4-nano",)
     runs_dir: str = "runs"
     policy: ExecutionPolicy = field(default_factory=ExecutionPolicy)
+    # Let the calling agent resume paused runs without a human's confirmation.
+    allow_self_approval: bool = False
     max_plan_attempts: int = 2
     # Per-string cap on values echoed back in tool results. Full values always
     # stay on disk (`output.json`) and are readable with `get_run_file`.
@@ -139,6 +148,7 @@ class McpSettings:
             model_allowlist=allowlist or (model,),
             runs_dir=env.get("DS_RUNS_DIR", "runs"),
             policy=policy_from_env(env),
+            allow_self_approval=_parse_bool(env, "DS_MCP_ALLOW_SELF_APPROVAL"),
             max_plan_attempts=max_plan_attempts,
             max_value_chars=max_value_chars,
             transport=transport,  # type: ignore[arg-type]

@@ -58,7 +58,7 @@ Claude Desktop (`claude_desktop_config.json`) or any host using the common
 | Tool | Read-only | What it does |
 |------|-----------|--------------|
 | `run_subgraph` | no | Plan, validate, run, and record a subgraph for `prompt`. Optional `run_id`, `planner`, `provider`, `model`, and per-run limits `max_nodes`, `max_llm_calls`, `max_wall_seconds`. |
-| `resume_run` | no | Feed `event` to a run paused on `wait_for_event`. |
+| `resume_run` | no | Feed `event` to a run paused on `wait_for_event`, after the user confirms it (see [Approvals](#approvals)). |
 | `replay_run` | no | Re-execute a recorded plan verbatim under a new id (no re-plan; re-validated against the current policy). |
 | `server_info` | yes | The host policy, planner, and model allowlist. |
 | `describe_registry` | yes | Node kinds, tools, and subagents available under the host policy. |
@@ -114,9 +114,32 @@ failure is recorded.
 | No surprise token spend | `planner="mock"` always works. `planner="llm"` is refused unless the server runs with `DS_PLANNER=llm`. Models must be in `DS_MODEL_ALLOWLIST`. Missing provider credentials are refused before any work starts. LLM runs use strict runners (no silent echo fallback). |
 | Every run is recorded | Recording is always on, for failures too. Each run leaves `spec.json`, `trace.jsonl`, `output.json`, `graph.mmd`, and `summary.md` under `runs/<run_id>/`. |
 | No clobbering | Client-supplied ids are validated (no path traversal) and must be new. Replays always write to a new id. Two calls can't run, replay into, or resume the same id at once. |
+| An agent can't approve its own run | `resume_run` needs a yes from the human behind the client. See [Approvals](#approvals). |
 | Stays governed on resume/replay | Resume and replay reuse the planner/model the run was created with, but only if the server still allows them, and replay re-validates the recorded plan against the **current** policy. |
 | Bounded reads | Run files are read from a fixed set of names; artifacts go through the recorder's path-safe lookup; reads are size-capped. |
 | Fail closed on config | A malformed `DS_*` value stops the server at startup instead of falling back to a looser default. |
+
+## Approvals
+
+A `wait_for_event` pause is the gate in front of state-changing steps, and over
+MCP the caller of `resume_run` is usually the agent that started the run. So the
+server doesn't take the caller's word for the event:
+
+| Client | What `resume_run` does |
+|--------|------------------------|
+| stdio | Asks the user through MCP **elicitation**, showing the run id and the exact event. It resumes only if they accept and tick `approve`. The model can't see or answer the question; the MCP host shows it to the user. |
+| stdio, no elicitation support | Refused. |
+| HTTP | Refused. Clients share one endpoint and aren't told apart, so a "yes" could come from the agent itself. |
+
+`DS_MCP_ALLOW_SELF_APPROVAL=true` turns the question off for every client and
+transport. Use it when one person runs the agent and reads its tool calls, or when
+a gateway in front decides who may call `resume_run`.
+
+This applies to every `wait_for_event`, whatever its `event_type`: the planner
+picks that name, so it can't be trusted to say which pauses are approvals. The
+server relies on the MCP host to show the question to a person; a host that
+answers it automatically has opted out. Code that calls `GovernedRunService.resume`
+directly isn't asked: there the host program is the approver.
 
 ## Configuration
 
@@ -138,6 +161,7 @@ configures both.
 | `DS_MCP_ALLOWED_TOOLS` | unset (registry set) | Comma-separated. Empty string bans all tools. `*` = no narrowing. |
 | `DS_MCP_ALLOWED_SUBAGENTS` | unset | Same rules as tools. |
 | `DS_MCP_ALLOWED_NODE_KINDS` | unset | Same rules; unknown kinds are a startup error. |
+| `DS_MCP_ALLOW_SELF_APPROVAL` | `false` | Let clients resume paused runs without a human's confirmation. |
 | `DS_MCP_MAX_PLAN_ATTEMPTS` | `2` | Plan-repair attempts (`1` = block on first invalid plan). |
 | `DS_MCP_MAX_VALUE_CHARS` | `4000` | Per-string clip for values returned in tool results. |
 | `DS_MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` (`--transport` overrides). |
