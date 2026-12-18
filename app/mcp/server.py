@@ -18,8 +18,12 @@ from typing import Annotated, Any, Literal, TypeVar
 import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from starlette.applications import Starlette
+
+from app.http_guard import HttpGuard, with_bind_host
 
 from .service import RUN_FILES, GovernanceError, GovernedRunService, NotFoundError
 
@@ -267,3 +271,22 @@ def build_server(service: GovernedRunService) -> MCPServer:
         return service.get_run_file(run_id, name)
 
     return server
+
+
+def build_http_app(service: GovernedRunService) -> Starlette:
+    """The streamable-HTTP app, behind the same access checks as the HTTP API."""
+
+    settings = service.settings
+    hosts = with_bind_host(settings.allowed_hosts, settings.host)
+    names = [name for host in hosts for name in (host, f"{host}:*")]
+    app = build_server(service).streamable_http_app(
+        host=settings.host,
+        # The SDK only turns its Host/Origin checks on for a localhost bind.
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection="*" not in hosts,
+            allowed_hosts=names,
+            allowed_origins=[f"{s}://{n}" for s in ("http", "https") for n in names],
+        ),
+    )
+    app.add_middleware(HttpGuard, allowed_hosts=hosts, api_key=settings.api_key)
+    return app

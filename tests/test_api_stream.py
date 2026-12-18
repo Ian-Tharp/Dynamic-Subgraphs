@@ -9,7 +9,7 @@ from app.api.settings import ApiSettings
 
 def test_stream_emits_status_and_done(tmp_path) -> None:
     app = create_app(ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)}))
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
     client.post("/runs", json={"prompt": "x", "run_id": "stream-1", "mode": "async"})
 
     with client.stream("GET", "/runs/stream-1/trace/stream") as resp:

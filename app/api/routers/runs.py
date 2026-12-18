@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from contextlib import nullcontext
 from queue import Empty
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -18,7 +19,6 @@ from fastapi.responses import (
 from app.api.deps import (
     AppContext,
     get_context,
-    require_auth,
     require_valid_run_id,
     resolve_run_config,
 )
@@ -72,7 +72,6 @@ def _make_run_worker(ctx: AppContext, config, prompt: str, run_id: str):
 def create_run(
     request: Request,
     body: RunRequest,
-    _: None = Depends(require_auth),
 ) -> Response:
     ctx = get_context(request)
     config = resolve_run_config(
@@ -251,7 +250,6 @@ def resume_run(
     request: Request,
     run_id: str,
     body: ResumeRequest,
-    _: None = Depends(require_auth),
 ) -> Response:
     ctx = get_context(request)
     require_valid_run_id(run_id)
@@ -265,17 +263,20 @@ def resume_run(
         model=persisted["model"] if persisted else None,
     )
     supervisor = ctx.supervisor_for(config)
-    result = supervisor.resume(run_id, event=body.event)
-    # Keep the job store's view current: the original job completed with a
-    # terminal PAUSED result, and without this update GET /runs/{id} would keep
-    # reporting "paused" forever after a successful resume — driving pollers to
-    # re-post the event.
-    job = ctx.jobs.get(run_id)
-    if job is not None and result.status in {"ok", "paused"}:
-        job.complete(
-            result=result,
-            state=JobState.OK if result.status == "ok" else JobState.PAUSED,
-        )
+    with ctx.exclusive(run_id):
+        job = ctx.jobs.get(run_id)
+        if job is not None and not job.is_terminal():
+            raise Conflict(f"run {run_id!r} is still running")
+        result = supervisor.resume(run_id, event=body.event)
+        # Keep the job store's view current: the original job completed with a
+        # terminal PAUSED result, and without this update GET /runs/{id} would
+        # keep reporting "paused" forever after a successful resume — driving
+        # pollers to re-post the event.
+        if job is not None and result.status in {"ok", "paused"}:
+            job.complete(
+                result=result,
+                state=JobState.OK if result.status == "ok" else JobState.PAUSED,
+            )
     status_code = 200 if result.status in {"ok", "paused"} else 409
     return JSONResponse(status_code=status_code, content=run_result_payload(result))
 
@@ -285,17 +286,13 @@ def replay_run(
     request: Request,
     run_id: str,
     body: ReplayRequest,
-    _: None = Depends(require_auth),
 ) -> Response:
     ctx = get_context(request)
     require_valid_run_id(run_id)
     if not ctx.recorder.exists(run_id):
         raise NotFound(f"No run {run_id!r} to replay")
     if body.new_run_id is not None:
-        # A replay must never clobber an existing run's recording — that would
-        # let one endpoint destroy another run's audit trail.
         require_valid_run_id(body.new_run_id)
-        _ensure_unique(ctx, body.new_run_id)
     persisted = load_run_config(ctx.recorder.run_dir(run_id))
     config = resolve_run_config(
         ctx,
@@ -304,7 +301,14 @@ def replay_run(
         model=persisted["model"] if persisted else None,
     )
     supervisor = ctx.supervisor_for(config)
-    result = supervisor.replay(run_id, new_run_id=body.new_run_id)
+    # Hold the target id: a replay must never clobber an existing run's recording
+    # (that would let one endpoint destroy another run's audit trail).
+    # A generated id is new by construction.
+    target = body.new_run_id
+    with ctx.exclusive(target) if target is not None else nullcontext():
+        if target is not None:
+            _ensure_unique(ctx, target)
+        result = supervisor.replay(run_id, new_run_id=target)
     status_code = 200 if result.status in {"ok", "paused"} else 409
     return JSONResponse(status_code=status_code, content=run_result_payload(result))
 

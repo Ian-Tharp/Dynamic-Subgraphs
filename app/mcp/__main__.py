@@ -24,11 +24,12 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
 
     try:
-        from app.mcp.server import build_server
+        from app.mcp.server import build_http_app, build_server
     except ImportError as exc:  # pragma: no cover - depends on installed extras
         raise SystemExit(
             'The MCP server needs the `mcp` extra: pip install "dynamic-subgraphs[mcp]"'
         ) from exc
+    from app.http_guard import require_safe_bind
     from app.mcp.service import GovernedRunService
     from app.mcp.settings import McpSettings
 
@@ -43,11 +44,25 @@ def main(argv: list[str] | None = None) -> None:
         if value is not None
     }
     settings = replace(settings, **overrides)
-    server = build_server(GovernedRunService(settings))
     if settings.transport == "stdio":
-        server.run("stdio")
-    else:
-        server.run("streamable-http", host=settings.host, port=settings.port)
+        build_server(GovernedRunService(settings)).run("stdio")
+        return
+    try:
+        require_safe_bind(
+            settings.host,
+            api_key=settings.api_key,
+            allow_unauthenticated=settings.allow_unauthenticated,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    import uvicorn
+
+    uvicorn.run(
+        build_http_app(GovernedRunService(settings)),
+        host=settings.host,
+        port=settings.port,
+        log_level="info",
+    )
 
 
 if __name__ == "__main__":

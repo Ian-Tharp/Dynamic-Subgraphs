@@ -9,7 +9,9 @@ from app.api.settings import ApiSettings
 
 def _client(tmp_path, **env) -> TestClient:
     env = {"DS_RUNS_DIR": str(tmp_path), **env}
-    return TestClient(create_app(ApiSettings.from_env(env)))
+    return TestClient(
+        create_app(ApiSettings.from_env(env)), base_url="http://localhost"
+    )
 
 
 def test_create_run_sync_returns_full_result(tmp_path) -> None:

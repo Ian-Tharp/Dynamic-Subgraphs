@@ -142,6 +142,9 @@ configures both.
 | `DS_MCP_MAX_VALUE_CHARS` | `4000` | Per-string clip for values returned in tool results. |
 | `DS_MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` (`--transport` overrides). |
 | `DS_MCP_HOST` / `DS_MCP_PORT` | `127.0.0.1` / `8765` | HTTP bind address (`--host` / `--port` override). |
+| `DS_API_KEY` | unset | HTTP transport: every request needs `Authorization: Bearer <key>`. Same variable as the HTTP API. |
+| `DS_ALLOWED_HOSTS` | unset | HTTP transport: extra `Host` / `Origin` names to accept besides localhost and the bind address. `*` turns the check off. |
+| `DS_ALLOW_UNAUTHENTICATED` | `false` | HTTP transport: allow a bind beyond localhost without a key. |
 
 ## Limits of this version
 
@@ -150,8 +153,11 @@ configures both.
   loses paused state (the recording is kept).
 - **Runs are synchronous.** A tool call returns when the run finishes, bounded
   by `max_wall_seconds`. There is no progress streaming yet.
-- **No auth on the HTTP transport.** It binds to localhost by default. Put it
-  behind your own gateway before exposing it, or use stdio.
+- **One shared key on the HTTP transport.** It binds to localhost by default and
+  refuses to start beyond it without `DS_API_KEY` (or
+  `DS_ALLOW_UNAUTHENTICATED=true`, for a gateway that authenticates callers).
+  The key doesn't tell clients apart, and there is no TLS: terminate TLS in
+  front, or use stdio.
 - **No eval gate yet.** `get_run` shows `eval.json` when a run was scored
   elsewhere, but the server doesn't score runs itself.
 

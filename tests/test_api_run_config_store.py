@@ -49,7 +49,10 @@ def test_load_old_config_defaults_provider_to_openai(tmp_path: Path) -> None:
 
 
 def _client(tmp_path: Path) -> TestClient:
-    return TestClient(create_app(ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)})))
+    return TestClient(
+        create_app(ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)})),
+        base_url="http://localhost",
+    )
 
 
 def test_create_run_persists_resolved_config(tmp_path: Path) -> None:
