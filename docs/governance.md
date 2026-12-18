@@ -29,7 +29,7 @@ with one `GateDecision` per gate. It never raises for a bad plan;
 | Gate | Checks | Violation codes |
 |------|--------|-----------------|
 | `structure` | node count; longest START→END chain (`max_plan_length`); a `spawn_subgraph`/`gauntlet` needs `max_depth >= 2` | `max_nodes_exceeded`, `max_plan_length_exceeded`, `nesting_depth_exceeded` |
-| `capabilities` | node kinds, tools (incl. `parallel_map` tool children), subagents, node `params.model`, and the run's role models | `node_kind_not_allowed`, `tool_not_allowed`, `subagent_not_allowed`, `model_not_allowed`, `run_model_not_allowed` |
+| `capabilities` | node kinds (incl. `parallel_map` child kinds), tools (incl. `parallel_map` tool children), subagents, node `params.model`, and the run's role models | `node_kind_not_allowed`, `tool_not_allowed`, `subagent_not_allowed`, `model_not_allowed`, `run_model_not_allowed` |
 | `data_flow` | forbidden edges and required gates (below) | `ungated_tool_to_state_change`, `missing_required_gate` |
 | `catalog` | in catalog mode, the plan must be an approved entry | `plan_not_in_catalog` |
 | `cost` | worst-case bound vs `max_cost_usd` / `max_tokens` | `cost_bound_exceeded`, `token_bound_exceeded`, `unpriced_model`, `no_cost_model` |

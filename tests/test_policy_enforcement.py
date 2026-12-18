@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from app.governance import check_plan_policy
 from app.models import NodeKind
 from app.models.graph_spec import GraphBudget
 from app.policy import ExecutionPolicy
@@ -217,3 +218,67 @@ def test_policy_rejects_a_disallowed_node_kind(
             policy=ExecutionPolicy(allowed_node_kinds=frozenset({NodeKind.LLM_CALL})),
         )
     assert "node_kind_not_allowed" in {i.code for i in exc.value.issues}
+
+
+@pytest.mark.parametrize("child_kind", ["tool_call", "llm_call"])
+def test_node_kind_policy_covers_parallel_map_children(
+    spec_factory, make_node, make_edge, child_kind
+) -> None:
+    other = NodeKind.LLM_CALL if child_kind == "tool_call" else NodeKind.TOOL_CALL
+    seed = make_node(
+        "seed",
+        other,
+        outputs=["items"],
+        params=(
+            {"instruction": "list items"}
+            if other == NodeKind.LLM_CALL
+            else {"tool_name": "web_search"}
+        ),
+    )
+    fan = make_node(
+        "fan",
+        NodeKind.PARALLEL_MAP,
+        inputs=["items"],
+        params={
+            "over": "items",
+            "child_kind": child_kind,
+            "child_params": {"tool_name": "web_search", "instruction": "do it"},
+        },
+    )
+    spec = spec_factory(
+        nodes=[seed, fan],
+        edges=[
+            make_edge("START", "seed"),
+            make_edge("seed", "fan"),
+            make_edge("fan", "END"),
+        ],
+    )
+    narrow = frozenset({other, NodeKind.PARALLEL_MAP})
+
+    with pytest.raises(RegistryValidationError) as exc:
+        validate_graph_spec(spec, policy=ExecutionPolicy(allowed_node_kinds=narrow))
+    assert [(i.code, i.node_id) for i in exc.value.issues] == [
+        ("node_kind_not_allowed", "fan")
+    ]
+    # Resume runs only the plan gate, so it has to refuse on its own too.
+    report = check_plan_policy(spec, ExecutionPolicy(allowed_node_kinds=narrow))
+    assert [(v.code, v.node_id) for v in report.violations] == [
+        ("node_kind_not_allowed", "fan")
+    ]
+
+    allowed = ExecutionPolicy(allowed_node_kinds=narrow | {NodeKind(child_kind)})
+    assert check_plan_policy(validate_graph_spec(spec, policy=allowed), allowed).allowed
+
+
+@pytest.mark.parametrize("child_kind", ["nope", ["tool_call"], {"a": 1}, None])
+def test_plan_gate_does_not_raise_on_a_malformed_child_kind(
+    spec_factory, make_node, make_edge, child_kind
+) -> None:
+    fan = make_node("fan", NodeKind.PARALLEL_MAP, params={"child_kind": child_kind})
+    spec = spec_factory(
+        nodes=[fan], edges=[make_edge("START", "fan"), make_edge("fan", "END")]
+    )
+    policy = ExecutionPolicy(allowed_node_kinds=frozenset({NodeKind.PARALLEL_MAP}))
+    check_plan_policy(spec, policy)  # must return a report, not raise
+    with pytest.raises(RegistryValidationError):
+        validate_graph_spec(spec, policy=policy)

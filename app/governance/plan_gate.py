@@ -284,19 +284,20 @@ def _gate_capabilities(
 ) -> GateDecision:
     out: list[PolicyViolation] = []
     for node in spec.nodes:
-        if (
-            policy.allowed_node_kinds is not None
-            and node.kind not in policy.allowed_node_kinds
-        ):
-            out.append(
-                PolicyViolation(
-                    "capabilities",
-                    "node_kind_not_allowed",
-                    f"node kind '{node.kind.value}' is not allowed",
-                    node_id=node.id,
-                    field="kind",
-                )
-            )
+        if policy.allowed_node_kinds is not None:
+            for kind in node.executed_kinds:
+                if kind not in policy.allowed_node_kinds:
+                    out.append(
+                        PolicyViolation(
+                            "capabilities",
+                            "node_kind_not_allowed",
+                            f"node kind '{kind.value}' is not allowed",
+                            node_id=node.id,
+                            field=(
+                                "kind" if kind == node.kind else "params.child_kind"
+                            ),
+                        )
+                    )
         if policy.allowed_tools is not None:
             for tool in node_tools(node):
                 if tool not in policy.allowed_tools:

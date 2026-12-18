@@ -162,18 +162,19 @@ def validate_graph_spec(
     # the registry). When the policy adds no narrowing this set is the full
     # registry vocabulary, so nothing is rejected.
     for node in normalized_nodes:
-        if node.kind not in effective.allowed_node_kinds:
-            issues.append(
-                RegistryValidationIssue(
-                    code="node_kind_not_allowed",
-                    message=(
-                        f"Node kind '{node.kind.value}' is not allowed by the "
-                        f"host policy"
-                    ),
-                    node_id=node.id,
-                    field="kind",
+        for kind in node.executed_kinds:
+            if kind not in effective.allowed_node_kinds:
+                issues.append(
+                    RegistryValidationIssue(
+                        code="node_kind_not_allowed",
+                        message=(
+                            f"Node kind '{kind.value}' is not allowed by the "
+                            f"host policy"
+                        ),
+                        node_id=node.id,
+                        field="kind" if kind == node.kind else "params.child_kind",
+                    )
                 )
-            )
 
     issues.extend(_validate_edges(spec, {n.id for n in normalized_nodes}))
     issues.extend(_validate_inputs(normalized_nodes, spec.edges))
