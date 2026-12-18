@@ -33,10 +33,12 @@ class NodeSpec(BaseModel):
     def executed_kinds(self) -> tuple[NodeKind, ...]:
         """Every kind running this node executes: its own, plus a `parallel_map`
         node's child kind. Node-kind policy must hold for all of them."""
+        if self.kind != NodeKind.PARALLEL_MAP:
+            return (self.kind,)
+        # Compare instead of calling NodeKind(child): the plan gate must not raise
+        # on a malformed plan. The registry rejects an unknown child kind.
         child = self.params.get("child_kind")
-        if self.kind == NodeKind.PARALLEL_MAP and child:
-            return (self.kind, NodeKind(child))
-        return (self.kind,)
+        return (self.kind, *(k for k in NodeKind if child == k.value))
 
 
 class EdgeSpec(BaseModel):

@@ -268,3 +268,17 @@ def test_node_kind_policy_covers_parallel_map_children(
 
     allowed = ExecutionPolicy(allowed_node_kinds=narrow | {NodeKind(child_kind)})
     assert check_plan_policy(validate_graph_spec(spec, policy=allowed), allowed).allowed
+
+
+@pytest.mark.parametrize("child_kind", ["nope", ["tool_call"], {"a": 1}, None])
+def test_plan_gate_does_not_raise_on_a_malformed_child_kind(
+    spec_factory, make_node, make_edge, child_kind
+) -> None:
+    fan = make_node("fan", NodeKind.PARALLEL_MAP, params={"child_kind": child_kind})
+    spec = spec_factory(
+        nodes=[fan], edges=[make_edge("START", "fan"), make_edge("fan", "END")]
+    )
+    policy = ExecutionPolicy(allowed_node_kinds=frozenset({NodeKind.PARALLEL_MAP}))
+    check_plan_policy(spec, policy)  # must return a report, not raise
+    with pytest.raises(RegistryValidationError):
+        validate_graph_spec(spec, policy=policy)
