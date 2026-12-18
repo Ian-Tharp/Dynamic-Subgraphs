@@ -145,16 +145,17 @@ class Registry:
                             field="params.child_params.tool_name",
                         )
                     )
-            elif child.child_kind == "llm_call":
-                if not child.child_params.get("instruction"):
-                    issues.append(
-                        RegistryValidationIssue(
-                            code="missing_child_instruction",
-                            message="parallel_map llm child_params must include instruction",
-                            node_id=node.id,
-                            field="params.child_params.instruction",
-                        )
+            elif child.child_kind == "llm_call" and not child.child_params.get(
+                "instruction"
+            ):
+                issues.append(
+                    RegistryValidationIssue(
+                        code="missing_child_instruction",
+                        message="parallel_map llm child_params must include instruction",
+                        node_id=node.id,
+                        field="params.child_params.instruction",
                     )
+                )
 
         if definition.requires_subagent_allowlist:
             from app.registry.params import SpawnSubagentParams
