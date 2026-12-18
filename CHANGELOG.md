@@ -79,6 +79,9 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   trace, and returns and persists a fresh receipt that verifies against the
   rewritten run directory. Before, it returned no receipt and left a stale
   `receipt.json` whose `trace_digest` and gate decisions no longer matched.
+- **`ExecutionPolicy.allowed_node_kinds` now covers `parallel_map` children.**
+  A `parallel_map` plan needs its `child_kind` (`tool_call` or `llm_call`) in the
+  allow-set as well as `parallel_map` itself.
 
 ### Changed
 - Every run's trace now starts with one `policy_decision` event per plan gate

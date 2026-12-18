@@ -29,6 +29,15 @@ class NodeSpec(BaseModel):
     outputs: list[str] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
 
+    @property
+    def executed_kinds(self) -> tuple[NodeKind, ...]:
+        """Every kind running this node executes: its own, plus a `parallel_map`
+        node's child kind. Node-kind policy must hold for all of them."""
+        child = self.params.get("child_kind")
+        if self.kind == NodeKind.PARALLEL_MAP and child:
+            return (self.kind, NodeKind(child))
+        return (self.kind,)
+
 
 class EdgeSpec(BaseModel):
     from_: str = Field(alias="from")
