@@ -167,7 +167,7 @@ def build_server(service: GovernedRunService) -> MCPServer:
 
         if service.settings.allow_self_approval:
             return ResumeApproval(approve=True)
-        await _call(service.require_run, run_id)
+        await _call(service._require_run, run_id)
         opt_in = (
             "the operator can set DS_MCP_ALLOW_SELF_APPROVAL=true to let clients "
             "resume runs on their own"
