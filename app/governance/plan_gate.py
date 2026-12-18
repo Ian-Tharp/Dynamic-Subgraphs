@@ -268,8 +268,29 @@ def _reads(node: NodeSpec) -> set[str] | None:
     return keys
 
 
+def _may_read(reader: NodeSpec, writer: NodeSpec) -> bool:
+    """True if `reader` would pick up a run-state key that `writer` writes."""
+    if writer.result_key is None:
+        return False
+    wanted = _reads(reader)
+    if wanted is None:
+        return True
+    written = {writer.result_key, *writer.outputs}
+    if wanted & written:
+        return True
+    slots = writer.slot_prefix
+    if slots and any(key.startswith(slots) for key in wanted):
+        return True
+    # A parallel_map joins every key with its slot prefix, whoever wrote it.
+    joined = reader.slot_prefix
+    return joined is not None and (
+        joined == slots or any(key.startswith(joined) for key in written)
+    )
+
+
 def _steps(spec: GraphSpec, node_ids: set[str]) -> dict[str, tuple[int, int]]:
-    """First and last superstep each node can run in. Raises on a cycle.
+    """First superstep each node can run in, and the last it can still be running
+    in. Raises on a cycle.
 
     The compiler adds every edge on its own, so a node with several incoming
     edges runs once per distinct path length, not once after all of them.
@@ -286,7 +307,7 @@ def _steps(spec: GraphSpec, node_ids: set[str]) -> dict[str, tuple[int, int]]:
         if before:  # else it's START, or a node that never runs
             steps[nid] = (
                 min(steps[p][0] for p in before) + 1,
-                max(steps[p][1] + length.get(p, 1) for p in before),
+                max(steps[p][1] for p in before) + length[nid],
             )
     return steps
 
@@ -303,17 +324,14 @@ def _with_state_reads(
     steps = _steps(spec, {n.id for n in spec.nodes})
     flows = defaultdict(list, {src: list(dst) for src, dst in adj.items()})
     for writer in spec.nodes:
-        if not writer.outputs or writer.id not in steps:
+        if writer.id not in steps:
             continue
         later_gates = gates & _reachable(adj, writer.id, blocked=set())
         ungated = _reachable(adj, SPECIAL_NODE_START, blocked=later_gates)
         for reader in spec.nodes:
             if reader.id == writer.id or reader.id not in ungated:
                 continue
-            keys = _reads(reader)
-            if keys is not None and keys.isdisjoint(writer.outputs):
-                continue
-            if steps[writer.id][0] < steps[reader.id][1]:
+            if steps[writer.id][0] < steps[reader.id][1] and _may_read(reader, writer):
                 flows[writer.id].append(reader.id)
     return flows
 

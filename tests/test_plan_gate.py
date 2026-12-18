@@ -369,6 +369,64 @@ def test_tool_output_read_from_shared_state_is_denied(flow_spec, key, edges) -> 
     assert report.repairable
 
 
+_LATE_EMIT = ["START>a", "a>b", "b>c", "c>d", "d>emit", "emit>END"]
+
+
+@pytest.mark.parametrize("outputs", [[], ["hits"]])
+@pytest.mark.parametrize("slot", ["", "__0"])
+def test_undeclared_and_per_item_map_keys_are_tracked(
+    flow_spec, make_node, outputs, slot
+) -> None:
+    key = (outputs[0] if outputs else "pm_results") + slot
+    spec = flow_spec(key, "START>pm", "pm>END", *_LATE_EMIT)
+    spec.nodes[0] = make_node(
+        "pm",
+        NodeKind.PARALLEL_MAP,
+        outputs=outputs,
+        params={
+            "over": "seed",
+            "child_kind": "tool_call",
+            "child_params": {"tool_name": "web_search"},
+        },
+    )
+
+    report = check_plan_policy(spec, PROTECT_ARTIFACTS)
+
+    assert _codes(report) == {"ungated_tool_to_state_change"}
+
+
+@pytest.mark.parametrize("stray", ["pm_results__7", "pm_results"])
+def test_a_map_that_joins_another_nodes_key_is_tainted(
+    flow_spec, make_node, stray
+) -> None:
+    # `search` finishes while `pm` runs, and the join (or the state merge) picks
+    # its key up as if it were one of pm's own.
+    spec = flow_spec("pm_results", "START>search", "START>pm", "pm>emit", "search>END")
+    by_id = {n.id: i for i, n in enumerate(spec.nodes)}
+    spec.nodes[by_id["search"]].outputs = [stray]
+    spec.nodes[by_id["pm"]] = make_node(
+        "pm",
+        NodeKind.PARALLEL_MAP,
+        params={"over": "seed", "child_kind": "llm_call", "child_params": {}},
+    )
+
+    report = check_plan_policy(spec, PROTECT_ARTIFACTS)
+
+    assert _codes(report) == {"ungated_tool_to_state_change"}
+
+
+def test_gate_and_runtime_agree_on_undeclared_keys(make_node) -> None:
+    from app.runtime import make_initial_state
+    from app.runtime.parallel_map import make_parallel_map_joiner
+
+    pm = make_node("pm", NodeKind.PARALLEL_MAP, params={"over": "x"})
+    state = make_initial_state(inputs={"pm_results__0": "a"})
+
+    assert make_parallel_map_joiner(pm)(state)["values"] == {pm.result_key: ["a"]}
+    assert make_node("w", NodeKind.WAIT_FOR_EVENT).result_key == "w_event"
+    assert make_node("n").result_key is None
+
+
 @pytest.mark.parametrize(
     ("key", "edges"),
     [

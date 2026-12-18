@@ -64,6 +64,9 @@ rule also follows those reads:
 - `llm_call`, `spawn_subagent` and a `parallel_map` of `llm_call` see the whole
   state. Other kinds read only the keys they name (`inputs`, `input_keys`,
   `content_key`, `decision_key`, `over`, `inputs_from`, `reference_key`).
+- Keys the runtime makes up count too: `<id>_results` and `<id>_event` when a
+  `parallel_map` or `wait_for_event` declares no output, and the per-item
+  `<key>__<n>` slots a `parallel_map` writes and joins.
 - A read counts if the reader can run after the writer, unless every route to the
   reader passes a gate that comes after the writer. A node with several incoming
   edges runs once per distinct path length, so its last run is what counts.

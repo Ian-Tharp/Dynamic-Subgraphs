@@ -59,20 +59,6 @@ def parallel_map_join_name(pm_id: str) -> str:
     return f"{pm_id}__pm_join"
 
 
-def _slot_prefix(output_key: str) -> str:
-    return f"{output_key}__"
-
-
-def _output_key(node: NodeSpec) -> str:
-    """The value key a parallel_map writes its assembled list under.
-
-    The node's first declared output, else a stable id-derived fallback. Factored
-    out so the dispatcher, worker, and joiner can't compute it differently — a
-    mismatch would silently collect an empty list at the join.
-    """
-    return node.outputs[0] if node.outputs else f"{node.id}_results"
-
-
 def make_parallel_map_dispatcher(
     node: NodeSpec,
     *,
@@ -96,7 +82,7 @@ def make_parallel_map_dispatcher(
     """
 
     over_key = node.params["over"]
-    output_key = _output_key(node)
+    output_key = node.result_key
 
     def dispatch(state: DynamicRunState) -> Command:
         if run_halted(state):
@@ -259,7 +245,7 @@ def make_parallel_map_worker(
     reducer, per-worker deltas SUM across the whole fan-out.
     """
 
-    output_key = _output_key(node)
+    slot_prefix = node.slot_prefix
     child_params_template: dict[str, Any] = dict(node.params.get("child_params", {}))
 
     def worker(state: DynamicRunState) -> Any:
@@ -330,7 +316,7 @@ def make_parallel_map_worker(
 
         # Use the runner's `result` key by convention; fall back to whole dict.
         result = raw.get("result", raw)
-        slot_key = f"{_slot_prefix(output_key)}{idx}"
+        slot_key = f"{slot_prefix}{idx}"
         return {"values": {slot_key: result}, "counters": counter_delta}
 
     return worker
@@ -341,8 +327,8 @@ def make_parallel_map_joiner(
 ) -> Callable[[DynamicRunState], dict[str, Any]]:
     """Build the LangGraph node function that converges parallel results."""
 
-    output_key = _output_key(node)
-    slot_prefix = _slot_prefix(output_key)
+    output_key = node.result_key
+    slot_prefix = node.slot_prefix
     start_meta_key = f"{_PM_START_META_PREFIX}{node.id}"
 
     def join(state: DynamicRunState) -> Any:
