@@ -12,7 +12,10 @@ from app.supervisor import IterationContext, IterationDecision
 
 
 def _client(tmp_path) -> TestClient:
-    return TestClient(create_app(ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)})))
+    return TestClient(
+        create_app(ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)})),
+        base_url="http://localhost",
+    )
 
 
 @pytest.mark.parametrize(

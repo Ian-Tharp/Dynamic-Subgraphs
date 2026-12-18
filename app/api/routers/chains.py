@@ -3,13 +3,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.api.deps import (
     AppContext,
     get_context,
-    require_auth,
     require_valid_run_id,
     resolve_chain_decider,
     resolve_run_config,
@@ -95,7 +94,6 @@ def _make_chain_worker(
 def create_chain(
     request: Request,
     body: ChainRequest,
-    _: None = Depends(require_auth),
 ) -> Response:
     ctx = get_context(request)
     config = resolve_run_config(

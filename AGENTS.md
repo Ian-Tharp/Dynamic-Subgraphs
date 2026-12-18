@@ -24,6 +24,7 @@ This repo implements a **governed dynamic graph runtime**: a stable supervisor o
 | `app/supervisor/` | Durable host graph: plan → validate → run → record |
 | `app/recording/` | Persist runs under `runs/<run_id>/` |
 | `app/api/` | FastAPI: thin HTTP surface over the supervisor (runs/chains/registry/health, SSE, resume/replay). See `docs/api.md`. |
+| `app/http_guard.py` | Bearer key, `Host` and bind checks for both HTTP surfaces. It wraps the whole app, so new routes are covered; tests need `TestClient(app, base_url="http://localhost")`. |
 | `app/mcp/` | MCP server: governed runs as MCP tools/resources. `service.py` owns the rules (no MCP import); `server.py` is the adapter. See `docs/mcp.md`. |
 
 ## Rules

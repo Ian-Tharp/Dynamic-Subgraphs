@@ -3,15 +3,27 @@
 
 from __future__ import annotations
 
-import os
-
 import uvicorn
+from dotenv import load_dotenv
+
+from app.api.settings import ApiSettings
+from app.http_guard import require_safe_bind
 
 
 def main() -> None:
-    host = os.environ.get("DS_HOST", "127.0.0.1")
-    port = int(os.environ.get("DS_PORT", "8000"))
-    uvicorn.run("app.api:create_app", host=host, port=port, factory=True)
+    load_dotenv()
+    settings = ApiSettings.from_env()
+    try:
+        require_safe_bind(
+            settings.host,
+            api_key=settings.api_key,
+            allow_unauthenticated=settings.allow_unauthenticated,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    uvicorn.run(
+        "app.api:create_app", host=settings.host, port=settings.port, factory=True
+    )
 
 
 if __name__ == "__main__":
