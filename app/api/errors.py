@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -28,11 +29,6 @@ class NotFound(ApiError):
 class Conflict(ApiError):
     status_code = 409
     error_type = "Conflict"
-
-
-class Unauthorized(ApiError):
-    status_code = 401
-    error_type = "Unauthorized"
 
 
 class BadRequest(ApiError):
@@ -61,9 +57,17 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _handle_validation(
         _: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        # `input` echoes the caller's body, which may not be JSON (raw bytes from
+        # a non-JSON content type, NaN); rendering it would turn a 422 into a 500.
+        detail = [
+            {key: value for key, value in error.items() if key != "input"}
+            for error in exc.errors()
+        ]
         return JSONResponse(
             status_code=422,
             content=_envelope(
-                "ValidationError", "Request validation failed", exc.errors()
+                "ValidationError",
+                "Request validation failed",
+                jsonable_encoder(detail),
             ),
         )

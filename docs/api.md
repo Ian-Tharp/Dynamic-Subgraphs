@@ -32,7 +32,10 @@ Read from the environment / `.env` at app construction (env prefix `DS_`):
 | `DS_MODEL` | `gpt-5.4-nano` | Default model for the selected provider. |
 | `DS_MODEL_ALLOWLIST` | `gpt-5.4-nano` | Comma list; accepts plain model ids or provider-qualified ids such as `openai:gpt-5.4-nano`. |
 | `DS_RUNS_DIR` | `runs` | Recorder root directory. |
-| `DS_API_KEY` | *(unset)* | If set, `POST` endpoints require `Authorization: Bearer <key>`. |
+| `DS_API_KEY` | *(unset)* | If set, every endpoint except `GET /healthz` requires `Authorization: Bearer <key>`. |
+| `DS_HOST` / `DS_PORT` | `127.0.0.1` / `8000` | Bind address for `python -m app.api`. Beyond localhost it needs `DS_API_KEY` (see [Authentication](#authentication)). |
+| `DS_ALLOWED_HOSTS` | *(unset)* | Comma list of extra `Host` names to answer to, without scheme or port. `localhost`, `127.0.0.1`, `[::1]` and a specific `DS_HOST` are always allowed; `*` turns the check off. |
+| `DS_ALLOW_UNAUTHENTICATED` | `false` | Let `python -m app.api` bind beyond localhost without a key. |
 | `DS_AUTO_SYNC_SECONDS` | `25` | `auto` mode grace window before falling back to 202. |
 | `DS_MAX_SYNC_SECONDS` | `120` | Hard cap a `sync` request blocks before falling back to 202. |
 
@@ -103,10 +106,19 @@ error, execution error) are still recorded and return **200** with the failed
 
 ## Authentication
 
-Optional bearer token on **POST** endpoints only (GET endpoints are always open).
-Disabled entirely when `DS_API_KEY` is unset (the localhost dev default). When
-set, POST requests must carry `Authorization: Bearer <DS_API_KEY>` or receive a
-`401`.
+Optional bearer token. With `DS_API_KEY` unset (the localhost dev default) there
+is no authentication. When it's set, every request must carry
+`Authorization: Bearer <DS_API_KEY>` or it gets a `401`. That includes reads
+(recordings hold prompts and outputs), `/registry`, `/docs` and the SSE stream;
+only `GET /healthz` stays open. The browser's `EventSource` can't send headers,
+so read the stream with `fetch`.
+
+- **Beyond localhost.** `python -m app.api` refuses to start when `DS_HOST` isn't
+  a loopback address and no key is set. If a gateway in front already
+  authenticates callers, set `DS_ALLOW_UNAUTHENTICATED=true`. Starting uvicorn
+  yourself (the factory form) skips this check: you choose the bind address there.
+- **Host names.** A request whose `Host` isn't allowed gets a `421`. Behind a
+  reverse proxy or on a LAN name, add the name to `DS_ALLOWED_HOSTS`.
 
 ---
 
@@ -120,10 +132,11 @@ All errors serialize as a single envelope via FastAPI exception handlers:
 
 | Code | When |
 |---|---|
-| `400` / `422` | malformed request / Pydantic validation |
+| `400` / `422` | malformed request / validation, including a body that isn't JSON |
 | `401` | missing/bad bearer when `DS_API_KEY` is set |
+| `421` | the `Host` header isn't in the allowed list |
 | `404` | run / chain / artifact not found |
-| `409` | run_id already exists; run not resumable |
+| `409` | run_id already exists; run not resumable; another request is resuming this run |
 | `503` | `planner=llm` or `decider=llm` requested but the selected provider is missing required credentials |
 
 ---
@@ -213,4 +226,5 @@ curl http://localhost:8000/registry
 curl http://localhost:8000/healthz
 ```
 
-When `DS_API_KEY` is set, add `-H "Authorization: Bearer <key>"` to every `POST`.
+When `DS_API_KEY` is set, add `-H "Authorization: Bearer <key>"` to every request
+except `/healthz`.

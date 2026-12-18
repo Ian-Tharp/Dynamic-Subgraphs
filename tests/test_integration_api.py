@@ -44,7 +44,7 @@ def _client(tmp_path: Path) -> TestClient:
     settings = ApiSettings.from_env(
         {"DS_RUNS_DIR": str(tmp_path), "DS_MODEL_ALLOWLIST": MODEL}
     )
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings), base_url="http://localhost")
 
 
 def _openai(prompt: str, **extra) -> dict:

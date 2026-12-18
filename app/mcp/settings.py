@@ -2,7 +2,9 @@
 
 Model selection reuses the HTTP API's knobs (`DS_PLANNER`, `DS_PROVIDER`,
 `DS_MODEL`, `DS_MODEL_ALLOWLIST`, `DS_RUNS_DIR`) so one environment configures
-both surfaces identically. The host-owned `ExecutionPolicy` is set with
+both surfaces identically. The HTTP transport also shares the API's access
+knobs (`DS_API_KEY`, `DS_ALLOWED_HOSTS`, `DS_ALLOW_UNAUTHENTICATED`; see
+`app.http_guard`). The host-owned `ExecutionPolicy` is set with
 `DS_MCP_*` knobs.
 
 Unlike the API's lenient parsing, a malformed value here raises at startup: an
@@ -17,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.http_guard import LOCAL_HOSTS, env_flag, parse_allowed_hosts
 from app.models import NodeKind
 from app.policy import ExecutionPolicy
 
@@ -40,13 +43,6 @@ def _parse_int(env: Mapping[str, str], name: str, default: int) -> int:
         return int(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
-
-
-def _parse_bool(env: Mapping[str, str], name: str) -> bool:
-    raw = env.get(name, "").strip().lower()
-    if raw not in ("", "true", "1", "false", "0"):
-        raise ValueError(f"{name} must be true or false, got {raw!r}")
-    return raw in ("true", "1")
 
 
 def _parse_allow_set(env: Mapping[str, str], name: str) -> frozenset[str] | None:
@@ -111,6 +107,10 @@ class McpSettings:
     transport: Transport = "stdio"
     host: str = "127.0.0.1"
     port: int = 8765
+    # HTTP transport only; stdio is private to the process that launched it.
+    api_key: str | None = field(default=None, repr=False)
+    allowed_hosts: tuple[str, ...] = LOCAL_HOSTS
+    allow_unauthenticated: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> McpSettings:
@@ -148,12 +148,15 @@ class McpSettings:
             model_allowlist=allowlist or (model,),
             runs_dir=env.get("DS_RUNS_DIR", "runs"),
             policy=policy_from_env(env),
-            allow_self_approval=_parse_bool(env, "DS_MCP_ALLOW_SELF_APPROVAL"),
+            allow_self_approval=env_flag(env, "DS_MCP_ALLOW_SELF_APPROVAL"),
             max_plan_attempts=max_plan_attempts,
             max_value_chars=max_value_chars,
             transport=transport,  # type: ignore[arg-type]
             host=env.get("DS_MCP_HOST", "127.0.0.1"),
             port=_parse_int(env, "DS_MCP_PORT", 8765),
+            api_key=env.get("DS_API_KEY") or None,
+            allowed_hosts=parse_allowed_hosts(env.get("DS_ALLOWED_HOSTS", "")),
+            allow_unauthenticated=env_flag(env, "DS_ALLOW_UNAUTHENTICATED"),
         )
 
     def is_model_allowed(self, model: str, *, provider: str | None = None) -> bool:
