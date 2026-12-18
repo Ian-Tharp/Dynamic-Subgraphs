@@ -50,7 +50,7 @@ def _client(tmp_path) -> TestClient:
         )
 
     app.state.context.supervisor_for = patched  # type: ignore[assignment]
-    return TestClient(app)
+    return TestClient(app, base_url="http://localhost")
 
 
 def test_resume_completes_paused_run(tmp_path) -> None:
@@ -89,7 +89,7 @@ def test_resume_returns_a_receipt_that_verifies(tmp_path) -> None:
 def test_replay_creates_new_run(tmp_path) -> None:
     # Replay needs a completed run; use the default mock planner instead.
     app = create_app(ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)}))
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
     client.post("/runs", json={"prompt": "x", "run_id": "rp-1", "mode": "sync"})
     resp = client.post("/runs/rp-1/replay", json={"new_run_id": "rp-1-replay"})
     assert resp.status_code == 200
@@ -137,7 +137,7 @@ def test_get_run_reflects_state_after_resume(tmp_path) -> None:
 def test_replay_refuses_existing_new_run_id(tmp_path) -> None:
     # Regression: replay silently overwrote another run's recording.
     app = create_app(ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)}))
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
     client.post("/runs", json={"prompt": "x", "run_id": "rp-a", "mode": "sync"})
     client.post("/runs", json={"prompt": "y", "run_id": "rp-b", "mode": "sync"})
     original_output = (tmp_path / "rp-b" / "output.json").read_text("utf-8")
@@ -160,7 +160,7 @@ def test_worker_crash_is_surfaced_not_404(tmp_path) -> None:
     app.state.context.supervisor_for = (  # type: ignore[assignment]
         lambda config: _ExplodingSupervisor()
     )
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
 
     created = client.post(
         "/runs", json={"prompt": "boom", "run_id": "crash-1", "mode": "sync"}

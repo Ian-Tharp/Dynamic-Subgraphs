@@ -14,6 +14,7 @@ from app.api.deps import AppContext
 from app.api.errors import install_error_handlers
 from app.api.routers import chains, health, registry, runs
 from app.api.settings import ApiSettings
+from app.http_guard import HttpGuard
 
 
 def _api_version() -> str:
@@ -41,6 +42,12 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     )
     app.state.context = AppContext.build(settings)
 
+    app.add_middleware(
+        HttpGuard,
+        allowed_hosts=settings.allowed_hosts,
+        api_key=settings.api_key,
+        open_paths=("/healthz",),
+    )
     install_error_handlers(app)
     app.include_router(health.router)
     app.include_router(registry.router)

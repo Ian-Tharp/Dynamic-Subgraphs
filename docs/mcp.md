@@ -94,7 +94,8 @@ Long strings in `response` / `values` / `errors` are clipped to
 on disk; read them with `get_run_file(name="output")`.
 
 A refused request (disallowed planner or model, unsafe or duplicate run id,
-unknown run) comes back as an MCP tool error with the reason. A run that starts
+unknown run) comes back as an MCP tool error with the reason. Ids containing
+`__sg_` or `__gl_`, or ending in `_iter_<n>`, are reserved for child runs. A run that starts
 and then fails is **not** a tool error: you get the status and errors, and the
 failure is recorded.
 
@@ -113,7 +114,7 @@ failure is recorded.
 | The host owns the limits | Every run is validated against the server's `ExecutionPolicy`, including nested `spawn_subgraph` children. A client can **narrow** `max_nodes` / `max_llm_calls` / `max_wall_seconds` for one run; requests above the ceiling are capped, never honored. |
 | No surprise token spend | `planner="mock"` always works. `planner="llm"` is refused unless the server runs with `DS_PLANNER=llm`. Models must be in `DS_MODEL_ALLOWLIST`. Missing provider credentials are refused before any work starts. LLM runs use strict runners (no silent echo fallback). |
 | Every run is recorded | Recording is always on, for failures too. Each run leaves `spec.json`, `trace.jsonl`, `output.json`, `graph.mmd`, and `summary.md` under `runs/<run_id>/`. |
-| No clobbering | Client-supplied ids are validated (no path traversal) and must be new. Ids the engine uses for child runs (`__sg_`, `__gl_`, `_iter_<n>`) are reserved. Replays always write to a new id. Two calls can't run, replay into, or resume the same id at once. |
+| No clobbering | Client-supplied ids are validated (no path traversal) and must be new. Replays always write to a new id. Two calls can't run, replay into, or resume the same id at once. |
 | Stays governed on resume/replay | Resume and replay reuse the planner/model the run was created with, but only if the server still allows them, and replay re-validates the recorded plan against the **current** policy. |
 | Bounded reads | Run files are read from a fixed set of names; artifacts go through the recorder's path-safe lookup; reads are size-capped. |
 | Fail closed on config | A malformed `DS_*` value stops the server at startup instead of falling back to a looser default. |
@@ -142,6 +143,9 @@ configures both.
 | `DS_MCP_MAX_VALUE_CHARS` | `4000` | Per-string clip for values returned in tool results. |
 | `DS_MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` (`--transport` overrides). |
 | `DS_MCP_HOST` / `DS_MCP_PORT` | `127.0.0.1` / `8765` | HTTP bind address (`--host` / `--port` override). |
+| `DS_API_KEY` | unset | HTTP transport: every request needs `Authorization: Bearer <key>`. Same variable as the HTTP API. |
+| `DS_ALLOWED_HOSTS` | unset | HTTP transport: extra `Host` / `Origin` names to accept besides localhost and the bind address. `*` turns the check off. |
+| `DS_ALLOW_UNAUTHENTICATED` | `false` | HTTP transport: allow a bind beyond localhost without a key. |
 
 ## Limits of this version
 
@@ -150,8 +154,11 @@ configures both.
   loses paused state (the recording is kept).
 - **Runs are synchronous.** A tool call returns when the run finishes, bounded
   by `max_wall_seconds`. There is no progress streaming yet.
-- **No auth on the HTTP transport.** It binds to localhost by default. Put it
-  behind your own gateway before exposing it, or use stdio.
+- **One shared key on the HTTP transport.** It binds to localhost by default and
+  refuses to start beyond it without `DS_API_KEY` (or
+  `DS_ALLOW_UNAUTHENTICATED=true`, for a gateway that authenticates callers).
+  The key doesn't tell clients apart, and there is no TLS: terminate TLS in
+  front, or use stdio.
 - **No eval gate yet.** `get_run` shows `eval.json` when a run was scored
   elsewhere, but the server doesn't score runs itself.
 

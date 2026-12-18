@@ -9,7 +9,7 @@ from app.api.settings import ApiSettings
 
 def _client(tmp_path) -> TestClient:
     settings = ApiSettings.from_env({"DS_RUNS_DIR": str(tmp_path)})
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings), base_url="http://localhost")
 
 
 def test_healthz_ok(tmp_path) -> None:

@@ -1,13 +1,16 @@
 # app/api/deps.py
-"""App-wide context + per-request config resolution + auth."""
+"""App-wide context + per-request config resolution."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 from fastapi import Request
 
-from app.api.errors import BadRequest, ServiceUnavailable, Unauthorized
+from app.api.errors import BadRequest, Conflict, ServiceUnavailable
 from app.api.jobs import JobStore
 from app.api.settings import ApiSettings
 from app.assembly import RunConfig, build_supervisor
@@ -46,6 +49,8 @@ class AppContext:
     jobs: JobStore
     checkpointer: object
     model_providers: ProviderRegistry
+    _busy: set[str] = field(default_factory=set)
+    _busy_lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
     def build(cls, settings: ApiSettings) -> AppContext:
@@ -58,6 +63,20 @@ class AppContext:
             checkpointer=MemorySaver(),
             model_providers=default_model_providers(),
         )
+
+    @contextmanager
+    def exclusive(self, run_id: str) -> Iterator[None]:
+        """Hold `run_id` for one resume/replay; a second caller gets a 409."""
+
+        with self._busy_lock:
+            if run_id in self._busy:
+                raise Conflict(f"run {run_id!r} is busy in another request")
+            self._busy.add(run_id)
+        try:
+            yield
+        finally:
+            with self._busy_lock:
+                self._busy.discard(run_id)
 
     def supervisor_for(self, config: RunConfig) -> Supervisor:
         return build_supervisor(
@@ -147,14 +166,3 @@ def resolve_chain_decider(
         )
 
     raise BadRequest(f"Unknown chain decider {decider!r}")
-
-
-def require_auth(request: Request) -> None:
-    """Guard for POST endpoints. No-op when DS_API_KEY is unset."""
-    ctx: AppContext = request.app.state.context
-    expected = ctx.settings.api_key
-    if not expected:
-        return
-    header = request.headers.get("authorization", "")
-    if header != f"Bearer {expected}":
-        raise Unauthorized("Missing or invalid bearer token")

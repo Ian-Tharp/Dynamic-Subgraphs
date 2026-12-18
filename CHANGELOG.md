@@ -103,6 +103,29 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 OpenTelemetry GenAI attributes were not added: the recorder has no span concept
 yet (it writes a flat event list).
 
+### Security
+- **BREAKING (HTTP API): `DS_API_KEY` now covers reads too.** With a key set,
+  every request except `GET /healthz` needs `Authorization: Bearer <key>`;
+  before, only `POST` did. *Upgrade:* send the header on `GET` requests as well.
+- **BREAKING (HTTP API, MCP over HTTP): the `Host` header is checked.** Only
+  localhost names and a specific bind address are answered; others get `421`.
+  *Upgrade:* behind a proxy or on a LAN name, list the name in
+  `DS_ALLOWED_HOSTS` (`*` restores the old behavior).
+- **BREAKING: no unauthenticated bind beyond localhost.** `python -m app.api` and
+  `python -m app.mcp --transport streamable-http` refuse to start on a
+  non-loopback address without `DS_API_KEY`. *Upgrade:* set the key, or
+  `DS_ALLOW_UNAUTHENTICATED=true` if a gateway in front authenticates callers.
+- **MCP over HTTP supports a bearer key.** It honors `DS_API_KEY`, on localhost
+  too. *Upgrade:* if that variable is already set for the HTTP API, configure
+  the MCP client to send the header.
+- `python -m app.api` now reads `DS_HOST` and `DS_PORT` from `.env` like every
+  other `DS_*` setting.
+- The key is compared in constant time and left out of the settings' `repr`.
+- A `POST` whose body isn't JSON gets a `422` instead of a `500`. Validation
+  errors no longer echo the rejected `input`.
+- Two concurrent `POST /runs/{id}/resume` calls can't both continue one run, and
+  two replays can't write into one `new_run_id`: the second gets a `409`.
+
 ## [0.6.0] — 2026-11-03
 
 ### Changed
