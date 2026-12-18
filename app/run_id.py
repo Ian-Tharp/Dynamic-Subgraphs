@@ -7,6 +7,8 @@ root so both can import it without an import cycle (recording imports runtime).
 
 from __future__ import annotations
 
+import re
+
 SAFE_RUN_ID_CHARS: frozenset[str] = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
 )
@@ -36,3 +38,18 @@ def validate_run_id(run_id: str) -> None:
         raise ValueError(f"run_id may not end with a dot: {run_id!r}")
     if run_id.split(".")[0].upper() in WINDOWS_RESERVED:
         raise ValueError(f"run_id is a reserved Windows device name: {run_id!r}")
+
+
+# Ids the engine builds from a parent id: `<chain>_iter_<n>` (iterations),
+# `<run>__sg_<name>` (spawn_subgraph) and `<run>__gl_<name>_r<n>` (gauntlet).
+# Case-insensitive because Windows and macOS directories are.
+_DERIVED = re.compile(r"__(sg|gl)_|_iter_\d+$", re.IGNORECASE)
+
+
+def refuse_derived_run_id(run_id: str) -> None:
+    """Refuse a caller-chosen id the engine could later derive and write to."""
+    if _DERIVED.search(run_id):
+        raise ValueError(
+            "run ids containing '__sg_' or '__gl_', or ending in '_iter_<n>', are "
+            f"reserved for child runs: {run_id!r}"
+        )

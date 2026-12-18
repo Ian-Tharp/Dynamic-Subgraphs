@@ -123,7 +123,7 @@ All errors serialize as a single envelope via FastAPI exception handlers:
 | `400` / `422` | malformed request / Pydantic validation |
 | `401` | missing/bad bearer when `DS_API_KEY` is set |
 | `404` | run / chain / artifact not found |
-| `409` | run_id already exists; run not resumable |
+| `409` | run_id (or one of its child recordings) already exists; run not resumable |
 | `503` | `planner=llm` or `decider=llm` requested but the selected provider is missing required credentials |
 
 ---

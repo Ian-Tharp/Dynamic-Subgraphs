@@ -63,6 +63,10 @@ If `chain_id` collides with an existing run_id (i.e., you ran
 the chain recording will overwrite the prior single-run's directory.
 Pick a different `run_id` for chains or use `record_chain=False`.
 
+That is the SDK/`Supervisor` behavior. The HTTP API and MCP server refuse it:
+check new ids there with `refuse_derived_run_id` and `FileRecorder.is_taken`,
+not `exists`, which misses `X_iter_1`, `X__sg_*` and `X__gl_*`.
+
 ### LlmIterationDecider truncation: 4000 char per value, not 500
 
 The judge sees a "Outputs produced (state.values):" section in its eval

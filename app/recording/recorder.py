@@ -512,6 +512,17 @@ class FileRecorder:
         validate_run_id(run_id)
         return (self._root / run_id).is_dir()
 
+    def is_taken(self, run_id: str) -> bool:
+        """True if a new run or chain with this id would write over a recording.
+
+        That is the id's own directory, or one that the run's children or the
+        chain's iterations would use.
+        """
+        if self.exists(run_id):
+            return True
+        derived = ("_iter_[0-9]*", "__sg_*", "__gl_*")
+        return any(any(self._root.glob(run_id + suffix)) for suffix in derived)
+
     def run_dir(self, run_id: str) -> Path:
         validate_run_id(run_id)
         return self._contained(self._root / run_id, run_id)

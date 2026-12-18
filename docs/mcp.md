@@ -113,7 +113,7 @@ failure is recorded.
 | The host owns the limits | Every run is validated against the server's `ExecutionPolicy`, including nested `spawn_subgraph` children. A client can **narrow** `max_nodes` / `max_llm_calls` / `max_wall_seconds` for one run; requests above the ceiling are capped, never honored. |
 | No surprise token spend | `planner="mock"` always works. `planner="llm"` is refused unless the server runs with `DS_PLANNER=llm`. Models must be in `DS_MODEL_ALLOWLIST`. Missing provider credentials are refused before any work starts. LLM runs use strict runners (no silent echo fallback). |
 | Every run is recorded | Recording is always on, for failures too. Each run leaves `spec.json`, `trace.jsonl`, `output.json`, `graph.mmd`, and `summary.md` under `runs/<run_id>/`. |
-| No clobbering | Client-supplied ids are validated (no path traversal) and must be new. Replays always write to a new id. Two calls can't run, replay into, or resume the same id at once. |
+| No clobbering | Client-supplied ids are validated (no path traversal) and must be new. Ids the engine uses for child runs (`__sg_`, `__gl_`, `_iter_<n>`) are reserved. Replays always write to a new id. Two calls can't run, replay into, or resume the same id at once. |
 | Stays governed on resume/replay | Resume and replay reuse the planner/model the run was created with, but only if the server still allows them, and replay re-validates the recorded plan against the **current** policy. |
 | Bounded reads | Run files are read from a fixed set of names; artifacts go through the recorder's path-safe lookup; reads are size-capped. |
 | Fail closed on config | A malformed `DS_*` value stops the server at startup instead of falling back to a looser default. |

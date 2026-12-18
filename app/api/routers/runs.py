@@ -27,6 +27,7 @@ from app.api.jobs import Job, JobState
 from app.api.run_config_store import load_run_config, save_run_config
 from app.api.schemas import ReplayRequest, ResumeRequest, RunRequest
 from app.api.serialize import run_links, run_result_payload, run_status_payload
+from app.run_id import refuse_derived_run_id
 
 router = APIRouter(tags=["runs"])
 
@@ -36,7 +37,11 @@ def _new_run_id() -> str:
 
 
 def _ensure_unique(ctx: AppContext, run_id: str) -> None:
-    if ctx.jobs.get(run_id) is not None or ctx.recorder.exists(run_id):
+    try:
+        refuse_derived_run_id(run_id)
+    except ValueError as exc:
+        raise BadRequest(str(exc)) from exc
+    if ctx.jobs.get(run_id) is not None or ctx.recorder.is_taken(run_id):
         raise Conflict(f"run_id already exists: {run_id!r}")
 
 

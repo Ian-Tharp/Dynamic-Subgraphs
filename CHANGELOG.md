@@ -82,6 +82,16 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 - **`ExecutionPolicy.allowed_node_kinds` now covers `parallel_map` children.**
   A `parallel_map` plan needs its `child_kind` (`tool_call` or `llm_call`) in the
   allow-set as well as `parallel_map` itself.
+- **HTTP API and MCP: a new run or chain can't write over another recording
+  through a derived id.** Child runs and chain iterations are recorded as
+  `<id>__sg_<name>`, `<id>__gl_<name>_r<n>` and `<id>_iter_<n>`. Caller-chosen ids
+  of that form are now refused, and an id counts as taken when such a directory
+  already exists. *Upgrade:* pick another `run_id` if yours contain `__sg_` or
+  `__gl_`, or end in `_iter_<n>`. The SDK still replaces a recording when you
+  reuse an id.
+- **MCP: `get_run_file(name="prompt")` works.** It looked for the wrong file name,
+  so recorded prompts were reported as missing.
+- `Model` / `ModelRef` no longer show `api_key` and `extra_kwargs` in their `repr`.
 
 ### Changed
 - Every run's trace now starts with one `policy_decision` event per plan gate
