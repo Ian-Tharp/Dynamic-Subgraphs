@@ -195,6 +195,7 @@ class GovernedRunService:
             "model_allowlist": list(s.model_allowlist),
             "llm_planner_available": s.planner == "llm",
             "policy": _policy_dict(s.policy),
+            "self_approval_allowed": s.allow_self_approval,
             "max_plan_attempts": s.max_plan_attempts,
             "runs_dir": str(self.recorder.root_dir),
             "recording": "always on (every run, including failures)",
@@ -266,7 +267,11 @@ class GovernedRunService:
         return self._payload(result, usage=_usage_dict(handler), policy=policy)
 
     def resume(self, run_id: str, *, event: Any) -> dict[str, Any]:
-        """Feed the awaited event to a paused run and continue it."""
+        """Feed the awaited event to a paused run and continue it.
+
+        The caller vouches for the event. The MCP server asks a human first,
+        because its caller is usually the agent that started the run.
+        """
 
         self._require_run(run_id)
         config = self._persisted_config(run_id)

@@ -98,6 +98,8 @@ class McpSettings:
     model_allowlist: tuple[str, ...] = ("gpt-5.4-nano",)
     runs_dir: str = "runs"
     policy: ExecutionPolicy = field(default_factory=ExecutionPolicy)
+    # Let the calling agent resume paused runs without a human's confirmation.
+    allow_self_approval: bool = False
     max_plan_attempts: int = 2
     # Per-string cap on values echoed back in tool results. Full values always
     # stay on disk (`output.json`) and are readable with `get_run_file`.
@@ -146,6 +148,7 @@ class McpSettings:
             model_allowlist=allowlist or (model,),
             runs_dir=env.get("DS_RUNS_DIR", "runs"),
             policy=policy_from_env(env),
+            allow_self_approval=env_flag(env, "DS_MCP_ALLOW_SELF_APPROVAL"),
             max_plan_attempts=max_plan_attempts,
             max_value_chars=max_value_chars,
             transport=transport,  # type: ignore[arg-type]

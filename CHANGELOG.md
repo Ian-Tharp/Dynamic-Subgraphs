@@ -93,6 +93,11 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 ### Changed
 - Every run's trace now starts with one `policy_decision` event per plan gate
   (five on a root run), so `trace.jsonl` has extra leading rows.
+- **MCP: `resume_run` needs a human's confirmation.** The server asks the client's
+  user through MCP elicitation, so the agent that started a run can't approve it.
+  Clients without elicitation, and all clients over HTTP, are refused. *Upgrade:*
+  for a single-user setup, set `DS_MCP_ALLOW_SELF_APPROVAL=true` to keep the old
+  behavior (see "Approvals" in `docs/mcp.md`). `server_info` reports the setting.
 - `dynamic_subgraphs.bench.fill_spec` now delegates to the shared
   `app.governance.fill_spec` (same behavior).
 - `app.governance` is type-checked under `mypy --strict`.

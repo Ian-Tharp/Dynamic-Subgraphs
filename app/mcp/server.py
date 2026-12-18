@@ -9,23 +9,37 @@ Runs execute in a worker thread so a long run never blocks the server's event
 loop; each is bounded by the host policy's `max_wall_seconds`.
 """
 
-from __future__ import annotations
+# No `from __future__ import annotations` here: the SDK evaluates tool annotations
+# at module scope, and `resume_run` names a resolver that closes over `service`.
 
 import json
 from collections.abc import Callable
 from typing import Annotated, Any, Literal, TypeVar
 
 import anyio
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import (
+    AcceptedElicitation,
+    Context,
+    Elicit,
+    ElicitationResult,
+    MCPServer,
+    Resolve,
+)
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 from starlette.applications import Starlette
 
 from app.http_guard import HttpGuard, with_bind_host
 
-from .service import RUN_FILES, GovernanceError, GovernedRunService, NotFoundError
+from .service import (
+    RUN_FILES,
+    GovernanceError,
+    GovernedRunService,
+    NotFoundError,
+    _clip,
+)
 
 T = TypeVar("T")
 
@@ -43,7 +57,8 @@ Typical flow:
    validation_failed, policy_denied, execution_failed, ...) and read
    `response` / `values`. `receipt` is the run's sealed provenance receipt.
 3. If `status` is "paused", the plan is waiting on an external event: call
-   `resume_run` with that event.
+   `resume_run` with that event. Unless the operator allows self-approval, the
+   user is asked to confirm it; you can't approve a run yourself.
 4. Inspect any run with `get_run`, `get_run_file` (spec, trace, graph, ...),
    and `get_artifact`; `replay_run` re-executes a recorded plan verbatim.
 
@@ -56,6 +71,12 @@ RunFileName = Literal[
 ]
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+
+
+class ResumeApproval(BaseModel):
+    """What the human behind the MCP client answers before a run resumes."""
+
+    approve: bool = Field(description="Continue the paused run with this event?")
 
 
 async def _call(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -139,6 +160,38 @@ def build_server(service: GovernedRunService) -> MCPServer:
             max_wall_seconds=max_wall_seconds,
         )
 
+    async def ask_human(
+        run_id: str, event: Any, ctx: Context
+    ) -> ResumeApproval | Elicit[ResumeApproval]:
+        """Have the client's user confirm a resume; the model can't answer this."""
+
+        if service.settings.allow_self_approval:
+            return ResumeApproval(approve=True)
+        await _call(service._require_run, run_id)
+        opt_in = (
+            "the operator can set DS_MCP_ALLOW_SELF_APPROVAL=true to let clients "
+            "resume runs on their own"
+        )
+        if ctx.headers is not None:
+            # Anyone who can reach the port can be a "client" and answer its own
+            # question, and nothing here tells two clients apart.
+            raise ToolError(
+                "resuming a run is disabled over HTTP because the server can't tell "
+                f"the approver from the agent that started the run; {opt_in}"
+            )
+        capabilities = ctx.client_capabilities
+        if capabilities is None or capabilities.elicitation is None:
+            raise ToolError(
+                "resuming a run needs the user's confirmation, and this MCP client "
+                f"doesn't support elicitation; {opt_in}"
+            )
+        shown = _clip(json.dumps(event, default=str), service.settings.max_value_chars)
+        return Elicit(
+            f"An agent wants to resume the paused run {run_id!r} with this event: "
+            f"{shown}",
+            ResumeApproval,
+        )
+
     @server.tool(
         title="Resume a paused run",
         annotations=ToolAnnotations(
@@ -153,13 +206,17 @@ def build_server(service: GovernedRunService) -> MCPServer:
         event: Annotated[
             Any, Field(description="The event payload the run is waiting for.")
         ],
+        approval: Annotated[ElicitationResult[ResumeApproval], Resolve(ask_human)],
     ) -> dict[str, Any]:
         """Resume a run paused on `wait_for_event` by supplying the event.
 
+        The user is asked to confirm first, unless the operator turned that off.
         Paused state lives in this server process, so resume works for runs
         started by the same server session.
         """
 
+        if not (isinstance(approval, AcceptedElicitation) and approval.data.approve):
+            raise ToolError(f"the user did not approve resuming run {run_id!r}")
         return await _call(service.resume, run_id, event=event)
 
     @server.tool(
