@@ -40,6 +40,9 @@ from langgraph.types import interrupt
 from app.models import DynamicRunState, NodeSpec, TraceEvent, TraceEventKind
 from app.runtime.wrappers import run_halted
 
+# LangGraph drops a bare `None` or `{}` as a resume value, leaving the run paused.
+RESUME_EVENT_KEY = "__resume_event__"
+
 
 def make_wait_for_event_node(
     node: NodeSpec,
@@ -63,6 +66,10 @@ def make_wait_for_event_node(
                 "timeout_seconds": timeout_seconds,
             }
         )
+
+        # The executor wraps the event. A bare value was stored by an older version.
+        if isinstance(payload, dict) and payload.keys() == {RESUME_EVENT_KEY}:
+            payload = payload[RESUME_EVENT_KEY]
 
         # We only reach here on the resume pass. Emit START + FINISH together
         # so the trace shows the wait completed; the supervisor/recorder are

@@ -22,7 +22,7 @@ from app.governance import (
 from app.models import GraphSpec
 from app.policy import ExecutionPolicy
 from app.recording import Recorder, RunRecord
-from app.registry import RegistryValidationError, validate_graph_spec
+from app.registry import Registry, RegistryValidationError, validate_graph_spec
 from app.runtime import ExecutionResult, GraphExecutor
 from app.supervisor.graph import build_supervisor_graph
 from app.supervisor.iteration import (
@@ -89,6 +89,7 @@ class Supervisor:
         max_plan_attempts: int = 1,
         run_models: Iterable[str] = (),
         cost_model: CostModel | None = None,
+        registry: Registry | None = None,
     ) -> None:
         self._planner = planner
         self._executor = executor
@@ -101,6 +102,7 @@ class Supervisor:
         self._run_models = tuple(sorted(set(run_models)))
         # Prices/caps/routing for the cost gate (overrides policy.cost_model).
         self._cost_model = cost_model
+        self._registry = registry
         self._graph = build_supervisor_graph(
             planner=planner,
             executor=executor,
@@ -109,6 +111,7 @@ class Supervisor:
             max_plan_attempts=self._max_plan_attempts,
             run_models=self._run_models,
             cost_model=cost_model,
+            registry=registry,
         ).compile()
 
     @property
@@ -405,7 +408,7 @@ class Supervisor:
         # (the recorded budget is otherwise trusted verbatim). Idempotent when
         # the policy is unchanged. Re-stamps the granted budget.
         try:
-            spec = validate_graph_spec(spec, policy=self._policy)
+            spec = validate_graph_spec(spec, self._registry, policy=self._policy)
         except RegistryValidationError as exc:
             return SupervisorResult(
                 run_id=effective_new_run_id,

@@ -294,6 +294,8 @@ class LangGraphExecutor:
     ) -> ExecutionResult:
         from langgraph.types import Command
 
+        from app.runtime.wait_for_event import RESUME_EVENT_KEY
+
         if self._checkpointer is None:
             raise RuntimeError(
                 "Cannot resume: executor has no checkpointer. The run's state "
@@ -321,7 +323,7 @@ class LangGraphExecutor:
                 state, paused, payloads = _run_graph_isolated(
                     concrete.graph,
                     Command(
-                        resume=event,
+                        resume={RESUME_EVENT_KEY: event},
                         update={"metadata": {"wall_deadline_monotonic": deadline}},
                     ),
                     config=config,

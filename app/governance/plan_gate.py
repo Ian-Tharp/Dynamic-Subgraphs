@@ -261,7 +261,7 @@ def _reads(node: NodeSpec) -> set[str] | None:
         if kind != NodeKind.PARALLEL_MAP
     ):
         return None
-    keys = set(node.inputs)
+    keys = set(node.inputs) | node.args_from_keys
     for name in _STATE_KEY_PARAMS:
         value = node.params.get(name)
         keys.update([value] if isinstance(value, str) else value or ())

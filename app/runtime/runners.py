@@ -42,7 +42,7 @@ class NodeRunner(Protocol):
 ToolCallable = Callable[[Mapping[str, Any]], Any]
 
 
-def _echo_tool(tool_name: str) -> ToolCallable:
+def echo_tool(tool_name: str) -> ToolCallable:
     def _run(args: Mapping[str, Any]) -> dict[str, Any]:
         return {"tool_name": tool_name, "args": dict(args)}
 
@@ -54,9 +54,9 @@ def _echo_tool(tool_name: str) -> ToolCallable:
 # names matching the registry's allowlist without crashing tests/demos.
 # Wire real tool implementations via `runners={NodeKind.TOOL_CALL: ...}`.
 DEFAULT_FAKE_TOOLS: dict[str, ToolCallable] = {
-    "web_search": _echo_tool("web_search"),
-    "policy_lookup": _echo_tool("policy_lookup"),
-    "create_follow_up_task": _echo_tool("create_follow_up_task"),
+    "web_search": echo_tool("web_search"),
+    "policy_lookup": echo_tool("policy_lookup"),
+    "create_follow_up_task": echo_tool("create_follow_up_task"),
 }
 
 
@@ -90,14 +90,22 @@ def run_tool_call(
     `build_grounded_tool_runner()` for the default allowlist.
     """
 
-    del state
     available_tools = tools or DEFAULT_FAKE_TOOLS
     tool_name = str(params["tool_name"])
     try:
         tool = available_tools[tool_name]
     except KeyError as exc:
         raise ValueError(f"No runtime tool registered for '{tool_name}'") from exc
-    return {"result": tool(params.get("args", {}))}
+    args = dict(params.get("args") or {})
+    values = state.get("values", {}) or {}
+    for name, key in (params.get("args_from") or {}).items():
+        if key not in values:
+            raise ValueError(
+                f"tool '{tool_name}' argument '{name}' reads state key '{key}', "
+                "which no node has written"
+            )
+        args[name] = values[key]
+    return {"result": tool(args)}
 
 
 def run_spawn_subagent(

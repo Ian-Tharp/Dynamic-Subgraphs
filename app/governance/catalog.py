@@ -21,14 +21,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from pydantic import ValidationError
+
 from app.errors import DynamicSubgraphsError
 from app.governance.hashing import plan_hash
-from app.models.graph_spec import GraphSpec, NodeSpec
-from app.registry.errors import RegistryValidationError
+from app.models.graph_spec import GraphSpec
 from app.registry.registry import Registry
 
 PROMPT_PLACEHOLDER = "{prompt}"
@@ -83,11 +85,15 @@ def _normalized_shape(spec: GraphSpec, registry: Registry) -> dict[str, Any]:
     """The compared view of a spec: graph id, normalized nodes, sorted edges."""
     nodes: list[dict[str, Any]] = []
     for node in spec.nodes:
-        try:
-            norm: NodeSpec = registry.validate_node_params(node)
-        except RegistryValidationError:
-            norm = node  # unknown params: compare raw; the validator rejects later
-        nodes.append(norm.model_dump(mode="json", by_alias=True))
+        data = node.model_dump(mode="json", by_alias=True)
+        definition = registry.get_definition(node.kind)
+        if definition is not None:
+            # Bad params are compared raw; the validator rejects them later.
+            with suppress(ValidationError):
+                data["params"] = definition.param_model.model_validate(
+                    node.params
+                ).model_dump(mode="json")
+        nodes.append(data)
     edges = sorted((e.from_, e.to) for e in spec.edges)
     return {"graph_id": spec.graph_id, "nodes": nodes, "edges": edges}
 

@@ -8,6 +8,18 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 ## [Unreleased]
 
 ### Added
+- **Your own tools: `EngineConfig(tools=[...])`.** Pass plain functions (type hints
+  and a docstring required) or LangChain tools, sync or async. The planner sees each
+  tool's description and arguments, and the validator rejects a call with unknown
+  or missing arguments before anything runs. Host policy still narrows them, and
+  mock runs echo them instead of calling them.
+- **MCP servers as tools: `load_mcp_tools(server, only=[...])`** (needs the `mcp`
+  extra) loads a server's tools for `EngineConfig(tools=...)`.
+- **`DynamicSubgraphs.resume(run_id, event)`.** The SDK could pause a run for approval
+  but not continue it; only the HTTP API and MCP server could.
+- **`tool_call` can use earlier results.** The new `args_from` param maps an argument
+  to a run-state key. Before, a plan could only pass values fixed at planning time.
+  Each key must be in the node's `inputs`, so the data-flow gate sees the read.
 - **MCP server (`python -m app.mcp`, new `mcp` extra).** Exposes governed
   subgraph runs to MCP hosts over stdio or streamable HTTP. Tools:
   `run_subgraph`, `resume_run`, `replay_run`, `server_info`,
@@ -67,6 +79,8 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 - `docs/governance.md`.
 
 ### Fixed
+- **Resuming with an empty event no longer leaves the run paused.** `{}` and `None`
+  were dropped before they reached the waiting node.
 - **Receipts now cover the answer.** `verify_receipt` compared only the status in
   `output.json`, so an edited answer still verified. The receipt now lists a
   sha256 for every recorded file and emitted artifact (`file_digests`), and any
