@@ -210,6 +210,40 @@ engine = DynamicSubgraphs(EngineConfig(policy=ExecutionPolicy(approved_catalog=c
 `build_llm_catalog_selector(chat_model)` lets a model choose. It can only
 answer with a catalog id; any other answer fails the run as `plan_failed`.
 
+### From a good run to an approved workflow
+
+You don't have to write the entries by hand. Keep them in a JSON file and fill it
+from recorded runs:
+
+```bash
+python -m dynamic_subgraphs promote runs/<run_id> --catalog catalog.json --id summary \
+    --description "Summarize an incident report" --keyword summarize
+python -m dynamic_subgraphs approve summary --catalog catalog.json --by "Dana Lee"
+```
+
+```python
+from dynamic_subgraphs.governance import load_catalog_file
+
+ExecutionPolicy(approved_catalog=load_catalog_file("catalog.json"))
+```
+
+- **`promote`** copies the plan of a run made with `recording=True` into the file as
+  a draft. It refuses a run that failed, or whose files don't match its receipt.
+- **Edit the draft.** Text that repeats the run's prompt word for word becomes
+  `{prompt}`. Planners often rephrase the prompt, so look for names, ids and
+  dates left over from the first run. They stay in the file, and the workflow would
+  use them every time. `promote` and `approve` warn if there is no `{prompt}` at all.
+- **`approve`** checks the plan and stores who approved it, when, and a hash of the
+  id, description, keywords and plan.
+- **`load_catalog_file`** loads approved entries only. If one was edited after its
+  approval, loading raises until someone approves it again.
+
+An approval is a record, not a signature. Anyone who can write the file can approve
+an entry under any name, so keep it in version control and require review for changes.
+
+With the default selector, a prompt that matches no keyword runs the **first** entry.
+Put a harmless one first, or pass `selector=`.
+
 ## 4. Provenance receipt
 
 Every `Supervisor.run` / `Supervisor.replay` / `Supervisor.resume`, and every

@@ -1,7 +1,7 @@
 """Dynamic Subgraphs — public SDK.
 
-A governed dynamic-graph runtime: plan, validate, and run transient LangGraph
-workflows from a bounded node registry, with full run recording. This package
+AI drafts a workflow, a human approves it, then it runs repeatedly within limits.
+Plans are validated data, run as transient LangGraph workflows. This package
 is the importable facade; the engine implementation currently lives under the
 `app` namespace and is re-exported here.
 

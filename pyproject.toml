@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "dynamic-subgraphs"
 version = "0.6.0"
-description = "A governed dynamic-graph runtime: a stable Supervisor plans, validates, and runs transient LangGraph workflows from a bounded node registry."
+description = "AI drafts a workflow, a human approves it, then it runs repeatedly within limits. A governed runtime on LangGraph."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

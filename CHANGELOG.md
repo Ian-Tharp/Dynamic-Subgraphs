@@ -8,6 +8,10 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 ## [Unreleased]
 
 ### Added
+- **Turn a good run into an approved workflow.** `python -m dynamic_subgraphs promote`
+  copies a recorded run's plan into a catalog file as a draft, and `approve` records
+  who approved that exact version. `load_catalog_file(path)` loads approved entries
+  only and raises if one was edited after its approval.
 - **Your own tools: `EngineConfig(tools=[...])`.** Pass plain functions (type hints
   and a docstring required) or LangChain tools, sync or async. The planner sees each
   tool's description and arguments, and the validator rejects a call with unknown
