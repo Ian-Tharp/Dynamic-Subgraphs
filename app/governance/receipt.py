@@ -14,6 +14,9 @@ the receipt against the recorder's files under ``runs/<run_id>/``:
 - ``trace.jsonl`` digests to ``trace_digest``, and its ``policy_decision``
   events match ``gate_decisions``;
 - ``output.json`` agrees with ``status`` (when it records one);
+- every recorded file and emitted artifact still has the bytes listed in
+  ``file_digests``, so an edited answer is caught, and nothing was added under
+  ``artifacts/``;
 - ``receipt.json``, if written, is this receipt;
 - optionally, a given ``ExecutionPolicy`` hashes to ``policy_hash``.
 
@@ -23,6 +26,7 @@ OpenTelemetry: the recorder has no span concept today (it writes a flat
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -32,7 +36,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.governance.hashing import plan_hash_from_json, sha256_hex, trace_digest
+from app.governance.hashing import (
+    HASH_PREFIX,
+    plan_hash_from_json,
+    sha256_hex,
+    trace_digest,
+)
 from app.models.trace import TraceEvent, TraceEventKind
 from app.policy import ExecutionPolicy
 
@@ -74,11 +83,16 @@ class ProvenanceReceipt(BaseModel):
     started_at: datetime
     finished_at: datetime
     trace_digest: str | None = None
+    # sha256 of each recorded file, keyed by its path inside the run directory.
+    # None on receipts issued before this field existed.
+    file_digests: dict[str, str] | None = None
     receipt_hash: str = ""
 
     def payload(self) -> dict[str, Any]:
         data = self.model_dump(mode="json")
         data.pop("receipt_hash", None)
+        if data["file_digests"] is None:
+            del data["file_digests"]  # keeps the hash of older receipts valid
         return data
 
     def compute_hash(self) -> str:
@@ -148,6 +162,22 @@ def policy_decision_events(report: Any) -> list[TraceEvent]:
     ]
 
 
+def _always_covered(run_dir: Path) -> list[Path]:
+    """Files the recorder doesn't list: emitted artifacts, and ``prompt.md``,
+    which a resumed run keeps from before the pause."""
+    files = [run_dir / "prompt.md", *(run_dir / "artifacts").rglob("*")]
+    return [p for p in files if p.is_file()]
+
+
+def digest_files(run_dir: Path, recorded: Iterable[Path]) -> dict[str, str]:
+    """sha256 of the ``recorded`` files, ``prompt.md`` and emitted artifacts."""
+    return {
+        path.relative_to(run_dir).as_posix(): HASH_PREFIX
+        + hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted({*recorded, *_always_covered(run_dir)})
+    }
+
+
 def build_receipt(
     *,
     run_id: str,
@@ -163,6 +193,7 @@ def build_receipt(
     model_ids: Iterable[str] = (),
     recorder_run_id: str | None = None,
     trace_events: Iterable[TraceEvent] | None = None,
+    file_digests: Mapping[str, str] | None = None,
 ) -> ProvenanceReceipt:
     """Assemble and seal a receipt. ``gate_report`` is a ``PlanGateReport``."""
     bound = getattr(gate_report, "cost_bound", None)
@@ -185,6 +216,7 @@ def build_receipt(
         started_at=started_at,
         finished_at=finished_at,
         trace_digest=trace_digest(trace_events) if trace_events is not None else None,
+        file_digests=dict(file_digests) if file_digests is not None else None,
     )
     return receipt.sealed()
 
@@ -306,6 +338,25 @@ def verify_receipt(
             )
         if receipt.status == "ok" and output.get("ok") is False:
             problems.append("status mismatch: output.json reports ok=false")
+
+    if receipt.file_digests is None:
+        checked.append("file contents (not covered by this older receipt)")
+    else:
+        checked.append("file_digests")
+        root = run_dir.resolve()
+        listed = [run_dir / name for name in receipt.file_digests]
+        found = digest_files(
+            run_dir,
+            # The names come from the receipt being checked: stay in the run dir.
+            [p for p in listed if p.is_file() and p.resolve().is_relative_to(root)],
+        )
+        for name in sorted(receipt.file_digests.keys() | found.keys()):
+            if name not in found:
+                problems.append(f"file missing: {name} was recorded but is gone")
+            elif name not in receipt.file_digests:
+                problems.append(f"file added: {name} is not listed on the receipt")
+            elif found[name] != receipt.file_digests[name]:
+                problems.append(f"file changed: {name} differs from the receipt")
 
     receipt_path = run_dir / RECEIPT_FILENAME
     if receipt_path.exists():

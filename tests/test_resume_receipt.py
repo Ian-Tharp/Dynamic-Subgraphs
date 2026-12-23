@@ -89,6 +89,8 @@ def test_resume_returns_a_receipt_that_verifies_the_rewritten_run(
     assert r.cost_actual.llm_calls == 2  # pre- and post-pause calls
     v = verify_receipt(r, run_dir, policy=sup.policy)
     assert v.ok, v.problems
+    # Resume doesn't rewrite prompt.md, but the new receipt still covers it.
+    assert {"prompt.md", "output.json"} <= (r.file_digests or {}).keys()
     # receipt.json on disk is the resumed receipt, not the stale paused one.
     on_disk = ProvenanceReceipt.model_validate(
         json.loads((run_dir / "receipt.json").read_text(encoding="utf-8"))
