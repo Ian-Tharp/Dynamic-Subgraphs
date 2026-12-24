@@ -198,6 +198,7 @@ curl -X POST http://localhost:8000/runs/demo-001/resume \
   -d '{"event": {"approved": true}}'
 # {"approved": false} refuses instead: the run ends as "rejected" and nothing else runs.
 # Before a step the host policy protects, any other event is refused with a 409.
+# If the plan has several waits, also name the one you answer: "step": "cfo_approval"
 
 # Replay a recorded spec under a new id
 curl -X POST http://localhost:8000/runs/demo-001/replay \

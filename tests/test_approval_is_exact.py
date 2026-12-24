@@ -156,8 +156,89 @@ def test_a_wait_before_nothing_protected_takes_any_event(tmp_path) -> None:
     run_id = engine.run("p", fixed_spec=spec).run_id
 
     assert engine.resume(run_id, "webhook data").status == "paused"
-    assert engine.resume(run_id, "webhook data").status == "resume_failed"
-    assert engine.resume(run_id, True).ok
+    assert engine.resume(run_id, "webhook data", step="ok").status == "resume_failed"
+    assert engine.resume(run_id, True, step="ok").ok
+    assert till.paid == ["7"]
+
+
+def _two_waits(*edges: tuple[str, str]) -> GraphSpec:
+    manager = {**WAIT, "id": "manager", "outputs": ["manager"]}
+    cfo = {**WAIT, "id": "cfo", "outputs": ["cfo"]}
+    big = _call("big", "issue_refund", args={"order": "999"})
+    used = {name for edge in edges for name in edge}
+    nodes = [n for n in (manager, REFUND, cfo, big) if n["id"] in used]
+    return _spec(*edges, nodes=nodes)
+
+
+def test_one_yes_sent_twice_answers_one_question(tmp_path) -> None:
+    till = Till()
+    engine = _shop(till, tmp_path)
+    spec = _two_waits(
+        ("START", "manager"),
+        ("manager", "refund"),
+        ("refund", "cfo"),
+        ("cfo", "big"),
+        ("big", "END"),
+    )
+    yes = {"approved": True}
+    run_id = engine.run("p", fixed_spec=spec).run_id
+
+    assert "step='manager'" in engine.resume(run_id, yes).response
+    assert till.paid == []
+    paused = engine.resume(run_id, yes, step="manager")
+    assert (paused.status, till.paid) == ("paused", ["7"])
+    assert "step='cfo'" in paused.response
+    # The same yes again, with and without the name.
+    assert engine.resume(run_id, yes, step="manager").status == "resume_failed"
+    assert engine.resume(run_id, yes).status == "resume_failed"
+    assert till.paid == ["7"]
+    assert engine.resume(run_id, yes, step="cfo").ok
+    assert till.paid == ["7", "999"]
+
+
+@pytest.mark.parametrize("first", ["manager", "cfo"])
+def test_two_open_approvals_both_have_to_say_yes(tmp_path, first) -> None:
+    till = Till()
+    engine = _shop(till, tmp_path)
+    spec = _two_waits(
+        ("START", "manager"),
+        ("START", "cfo"),
+        ("manager", "big"),
+        ("cfo", "big"),
+        ("big", "END"),
+    )
+    second = {"manager": "cfo", "cfo": "manager"}[first]
+    run_id = engine.run("p", fixed_spec=spec).run_id
+
+    assert engine.resume(run_id, True).status == "resume_failed"
+    assert engine.resume(run_id, True, step=first).status == "paused"
+    assert engine.resume(run_id, True, step=first).status == "resume_failed"
+    assert till.paid == []
+    assert engine.resume(run_id, True, step=second).ok
+    assert till.paid == ["999"]
+
+    refused = engine.run("p", fixed_spec=spec).run_id
+    assert engine.reject(refused, "no").status == "rejected"
+    half = engine.run("p", fixed_spec=spec).run_id
+    engine.resume(half, True, step=first)
+    assert engine.reject(half, "no").status == "rejected"
+    assert till.paid == ["999"]
+
+
+def test_a_late_yes_is_refused_but_a_late_no_works(tmp_path) -> None:
+    wait = {**WAIT, "params": {**WAIT["params"], "timeout_seconds": 1}}
+    spec = _spec(
+        ("START", "ok"), ("ok", "refund"), ("refund", "END"), nodes=(wait, REFUND)
+    )
+    till = Till()
+    engine = _shop(till, tmp_path)
+    in_time = engine.run("p", fixed_spec=spec).run_id
+    assert engine.resume(in_time, True).ok
+
+    late = engine.run("p", fixed_spec=spec).run_id
+    time.sleep(1.1)
+    assert "waited longer" in engine.resume(late, True).response
+    assert engine.reject(late).status == "rejected"
     assert till.paid == ["7"]
 
 
@@ -247,7 +328,7 @@ def test_no_new_step_starts_after_the_deadline(tmp_path) -> None:
     )
     run_id = engine.run("p", fixed_spec=spec).run_id
 
-    timed_out = engine.resume(run_id, {"approved": True})
+    timed_out = engine.resume(run_id, {"approved": True}, step="ok")
     assert timed_out.status == "execution_failed"
     assert "may still finish" in str(timed_out.errors) + str(timed_out.response)
     # The step is still running, so a retry can't start it a second time.

@@ -71,6 +71,11 @@ def render_pause(spec: GraphSpec, result: ExecutionResult) -> str:
         if n.id in allowed and (node_tools(n) or n.kind in _NOTABLE_KINDS)
     ]
     then = f"Continuing can run: {'; '.join(actions)}. " if actions else ""
+    open_steps = [
+        repr(p["node_id"]) for p in result.interrupt_payloads if isinstance(p, dict)
+    ]
+    if len(waits) > 1 and open_steps:
+        then += f"Name the step you answer: step={' or '.join(open_steps)}. "
     return (
         f"waiting for {render_interrupt_label(result.interrupt_payloads)}. {then}"
         'Resume it with {"approved": true}, or the event it waits for, to continue. '

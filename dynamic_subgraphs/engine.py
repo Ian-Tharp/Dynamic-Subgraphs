@@ -620,7 +620,7 @@ class DynamicSubgraphs:
             ),
         )
 
-    def resume(self, run_id: str, event: Any) -> RunResult:
+    def resume(self, run_id: str, event: Any, *, step: str | None = None) -> RunResult:
         """Continue a run that paused at a `wait_for_event` node, e.g. an approval.
 
         `event` becomes that node's output, so later nodes can read it. `False` or
@@ -629,6 +629,10 @@ class DynamicSubgraphs:
         `{"approved": True}` continues; any other event gets `resume_failed` and the
         run stays paused. The recorded plan is checked against the current policy
         again, and must not have changed.
+
+        `step` is the id of the `wait_for_event` node you are answering. In a plan
+        with several, an approval must name it, so that a yes sent twice can't also
+        answer the next question. The pause message says which step is waiting.
 
         Only one resume of a run goes ahead at a time in this process; a second one
         gets `resume_failed`. Across processes, that is up to you.
@@ -643,7 +647,10 @@ class DynamicSubgraphs:
             run_id, (self._defaults.to_run_config(self._planner), self._recording)
         )
         run_result, _, _ = self._execute(
-            run_id, config, recording, lambda s: s.resume(run_id, event=event)
+            run_id,
+            config,
+            recording,
+            lambda s: s.resume(run_id, event=event, step=step),
         )
         return run_result
 

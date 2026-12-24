@@ -194,4 +194,8 @@ def test_the_model_never_sees_an_approval_argument(tmp_path) -> None:
 
     tools = {t.name: t for t in _run(main)}
 
-    assert set(tools["resume_run"].input_schema["properties"]) == {"run_id", "event"}
+    assert set(tools["resume_run"].input_schema["properties"]) == {
+        "run_id",
+        "event",
+        "step",
+    }
