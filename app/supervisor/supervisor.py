@@ -573,7 +573,9 @@ class Supervisor:
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         return f"{original_run_id}_replay_{timestamp}"
 
-    def resume(self, run_id: str, *, event: Any) -> SupervisorResult:
+    def resume(
+        self, run_id: str, *, event: Any, step: str | None = None
+    ) -> SupervisorResult:
         """Resume a previously-paused run by feeding it the awaited event.
 
         Loads the spec the recorder persisted on the original run, re-checks
@@ -581,7 +583,8 @@ class Supervisor:
         while the run waited for approval does not get it resumed), compiles
         it (state is restored from the executor's checkpointer), resumes
         execution with the event payload, and records the updated state
-        (overwriting the previous run directory).
+        (overwriting the previous run directory). ``step`` names the
+        ``wait_for_event`` node being answered; see ``GraphExecutor.resume``.
 
         Like ``run``/``replay``, the result carries a fresh provenance receipt
         that is written to ``receipt.json`` and verifies against the rewritten
@@ -589,7 +592,7 @@ class Supervisor:
         """
 
         started_at = self._original_started_at(run_id)
-        result = self._resume(run_id, event=event)
+        result = self._resume(run_id, event=event, step=step)
         return self._with_receipt(result, started_at=started_at)
 
     def _original_started_at(self, run_id: str) -> datetime:
@@ -604,7 +607,7 @@ class Supervisor:
                 logger.debug("no usable receipt for %r", run_id, exc_info=True)
         return datetime.now(UTC)
 
-    def _resume(self, run_id: str, *, event: Any) -> SupervisorResult:
+    def _resume(self, run_id: str, *, event: Any, step: str | None) -> SupervisorResult:
         errors: list[dict] = []
 
         try:
@@ -717,7 +720,9 @@ class Supervisor:
             # Passed only when it matters, so an executor that can't check it fails
             # instead of ignoring it, and others keep working.
             needs_yes = waits_needing_a_yes(spec, self._policy)
-            extra = {"needs_yes": needs_yes} if needs_yes else {}
+            extra: dict[str, Any] = {"needs_yes": needs_yes} if needs_yes else {}
+            if step is not None:
+                extra["step"] = step
             result = self._executor.resume(
                 compiled, run_id=run_id, event=event, **extra
             )

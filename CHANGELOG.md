@@ -92,6 +92,10 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   - When a step the policy protects comes next, only `true` or `{"approved": true}`
     continues. Any other answer, such as `"no"` or `{}`, leaves the run paused. If a
     `branch` picks its route from the answer, name the route instead.
+  - In a plan with several waits, an approval must name its step (`step=`). A yes sent
+    twice used to answer the next approval as well.
+  - A run that waits at two approvals at once can now be resumed, one step at a time.
+  - A wait's `timeout_seconds` is enforced: after it, the run can only be refused.
   - A run whose recorded plan was edited while it was paused won't resume.
   - Two resumes at the same time, in one process, no longer both run the next step.
   - After the wall-clock limit, no new step starts. A step already running may finish.

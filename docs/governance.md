@@ -55,6 +55,10 @@ Tools are grouped into named classes. Two rules use them:
   `{"approved": false}` ends it as `rejected`. Any other event is refused and the run
   stays paused. If a `branch` picks its route from the answer, name the route
   instead of `true`. A wait with no such tool after it takes any event.
+- **One answer per question.** In a plan with several waits, an approval must name
+  the waiting step: `resume(run_id, {"approved": True}, step="cfo")`. A yes sent
+  twice then can't also answer the next question. A yes that comes after the wait's
+  `timeout_seconds` is refused too; you can still reject the run.
 - **No double runs.** A tool in either kind of class is refused if paths of
   different lengths can reach it (`protected_node_may_run_twice`), because a node
   runs once per distinct path length. Use a separate node for each route.

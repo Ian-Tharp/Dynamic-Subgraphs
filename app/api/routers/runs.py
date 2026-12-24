@@ -272,7 +272,7 @@ def resume_run(
         job = ctx.jobs.get(run_id)
         if job is not None and not job.is_terminal():
             raise Conflict(f"run {run_id!r} is still running")
-        result = supervisor.resume(run_id, event=body.event)
+        result = supervisor.resume(run_id, event=body.event, step=body.step)
         # Keep the job store's view current: the original job completed with a
         # terminal PAUSED result, and without this update GET /runs/{id} would
         # keep reporting "paused" forever after a successful resume — driving

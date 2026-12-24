@@ -270,7 +270,9 @@ class GovernedRunService:
             self._save_config(chosen_id, config)
         return self._payload(result, usage=_usage_dict(handler), policy=policy)
 
-    def resume(self, run_id: str, *, event: Any) -> dict[str, Any]:
+    def resume(
+        self, run_id: str, *, event: Any, step: str | None = None
+    ) -> dict[str, Any]:
         """Feed the awaited event to a paused run and continue it.
 
         The caller vouches for the event. The MCP server asks a human first,
@@ -284,7 +286,7 @@ class GovernedRunService:
             supervisor = self._supervisor(
                 config, policy=self.settings.policy, callbacks=[handler]
             )
-            result = supervisor.resume(run_id, event=event)
+            result = supervisor.resume(run_id, event=event, step=step)
         return self._payload(
             result, usage=_usage_dict(handler), policy=self.settings.policy
         )
