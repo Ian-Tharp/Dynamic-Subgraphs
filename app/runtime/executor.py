@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -139,7 +139,7 @@ class GraphExecutor(Protocol):
         *,
         run_id: str,
         event: Any,
-        needs_yes: frozenset[str] = frozenset(),
+        needs_yes: Mapping[str, frozenset[str]] | None = None,
     ) -> ExecutionResult: ...
 
 
@@ -308,12 +308,13 @@ class LangGraphExecutor:
         *,
         run_id: str,
         event: Any,
-        needs_yes: frozenset[str] = frozenset(),
+        needs_yes: Mapping[str, frozenset[str]] | None = None,
     ) -> ExecutionResult:
         """Continue a paused run with ``event``.
 
-        A wait node in ``needs_yes`` takes only an explicit yes or no. Any other
-        event raises and leaves the run paused.
+        A wait node in ``needs_yes`` takes only an explicit yes or no, or, if it
+        maps to some answers, one of those or a no. Any other event raises and
+        leaves the run paused.
         """
         from langgraph.types import Command
 
@@ -348,12 +349,14 @@ class LangGraphExecutor:
             if not pending:
                 raise RuntimeError(f"run {run_id!r} has no pending pause")
             asked = {p.get("node_id") for p in payloads if isinstance(p, dict)}
-            if asked & needs_yes and not (is_yes(event) or is_refusal(event)):
-                raise ValueError(
-                    f"run {run_id!r} is waiting for approval of a protected step, so "
-                    'answer {"approved": true} or {"approved": false}; it is still '
-                    "paused"
-                )
+            for routes in (r for n, r in (needs_yes or {}).items() if n in asked):
+                clear = event in sorted(routes) if routes else is_yes(event)
+                if not (clear or is_refusal(event)):
+                    yes = ", ".join(map(repr, sorted(routes))) or '{"approved": true}'
+                    raise ValueError(
+                        f"run {run_id!r} is waiting for approval of a protected step, "
+                        f'so answer {yes} or {{"approved": false}}; it is still paused'
+                    )
             paused_hash = snapshot.values.get("metadata", {}).get("plan_hash")
             if paused_hash not in (None, plan_hash(concrete.spec)):
                 raise RuntimeError(

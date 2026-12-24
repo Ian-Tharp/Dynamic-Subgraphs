@@ -53,7 +53,8 @@ Tools are grouped into named classes. Two rules use them:
 - **Only a clear yes.** When a tool in either kind of class comes next, a paused run
   continues only with `true` or `{"approved": true}`. `false` or
   `{"approved": false}` ends it as `rejected`. Any other event is refused and the run
-  stays paused. A wait with no such tool after it takes any event.
+  stays paused. If a `branch` picks its route from the answer, name the route
+  instead of `true`. A wait with no such tool after it takes any event.
 - **No double runs.** A tool in either kind of class is refused if paths of
   different lengths can reach it (`protected_node_may_run_twice`), because a node
   runs once per distinct path length. Use a separate node for each route.
