@@ -60,6 +60,17 @@ class NodeSpec(BaseModel):
         return f"{self.id}{suffix}" if suffix else None
 
     @property
+    def args_from_keys(self) -> set[str]:
+        """Run-state keys that fill this node's tool arguments (`args_from`)."""
+        params = self.params
+        if self.kind == NodeKind.PARALLEL_MAP:
+            params = params.get("child_params") or {}
+        elif self.kind != NodeKind.TOOL_CALL:
+            return set()
+        mapping = params.get("args_from") if isinstance(params, dict) else None
+        return set(map(str, mapping.values())) if isinstance(mapping, dict) else set()
+
+    @property
     def slot_prefix(self) -> str | None:
         """Prefix of the per-item state keys a `parallel_map` writes and joins."""
         if self.kind != NodeKind.PARALLEL_MAP:

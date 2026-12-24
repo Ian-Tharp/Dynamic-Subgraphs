@@ -35,22 +35,43 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from langgraph.types import interrupt
+from langgraph.graph import END
+from langgraph.types import Command, interrupt
 
 from app.models import DynamicRunState, NodeSpec, TraceEvent, TraceEventKind
 from app.runtime.wrappers import run_halted
 
+# LangGraph drops a bare `None` or `{}` as a resume value, leaving the run paused.
+RESUME_EVENT_KEY = "__resume_event__"
+
+
+REJECTED_ERROR_TYPE = "ApprovalRejected"
+
+
+def is_yes(event: Any) -> bool:
+    """Whether a resume event is an explicit yes, not just some other answer."""
+    if isinstance(event, dict):
+        event = event.get("approved")
+    return event is True
+
+
+def is_refusal(event: Any) -> bool:
+    """Whether a resume event says no: ``False`` or ``{"approved": False, ...}``."""
+    if isinstance(event, dict):
+        event = event.get("approved")
+    return event is False
+
 
 def make_wait_for_event_node(
     node: NodeSpec,
-) -> Callable[[DynamicRunState], dict[str, Any]]:
+) -> Callable[[DynamicRunState], Any]:
     """Build the LangGraph node function for one `wait_for_event` node."""
 
     event_type = str(node.params["event_type"])
     timeout_seconds = node.params.get("timeout_seconds")
     output_key = node.result_key
 
-    def wait_fn(state: DynamicRunState) -> dict[str, Any]:
+    def wait_fn(state: DynamicRunState) -> Any:
         if run_halted(state):
             return {}  # failed run: never pause on a later wait node
         # On first pass: interrupt() raises GraphInterrupt; LangGraph captures
@@ -63,6 +84,10 @@ def make_wait_for_event_node(
                 "timeout_seconds": timeout_seconds,
             }
         )
+
+        # The executor wraps the event. A bare value was stored by an older version.
+        if isinstance(payload, dict) and payload.keys() == {RESUME_EVENT_KEY}:
+            payload = payload[RESUME_EVENT_KEY]
 
         # We only reach here on the resume pass. Emit START + FINISH together
         # so the trace shows the wait completed; the supervisor/recorder are
@@ -80,12 +105,24 @@ def make_wait_for_event_node(
             data={"event_type": event_type},
         )
 
-        return {
+        update: dict[str, Any] = {
             "values": {output_key: payload},
             "events": [
                 start_event.model_dump(mode="json"),
                 finish_event.model_dump(mode="json"),
             ],
         }
+        if is_refusal(payload):
+            reason = payload.get("reason") if isinstance(payload, dict) else None
+            update["errors"] = [
+                {
+                    "node_id": node.id,
+                    "type": REJECTED_ERROR_TYPE,
+                    "message": f"{event_type} was refused"
+                    + (f": {reason}" if reason else ""),
+                }
+            ]
+            return Command(update=update, goto=END)
+        return update
 
     return wait_fn

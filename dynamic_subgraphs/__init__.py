@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from app.policy import ExecutionPolicy
 from app.runtime import ModelRef
+from app.runtime.host_tools import load_mcp_tools
 from dynamic_subgraphs.bench import (
     ARMS,
     ArmRunRow,
@@ -125,6 +126,7 @@ __all__ = [
     "build_deterministic_eval_gate",
     "check_plan_policy",
     "fill_spec",
+    "load_mcp_tools",
     "run_benchmark",
     "verify_receipt",
 ]

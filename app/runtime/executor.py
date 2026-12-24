@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from app.governance.hashing import plan_hash
 from app.models import DynamicRunState, GraphSpec, NodeKind, RunTrace, TraceEvent
 from app.registry import Registry
 from app.runtime.budget_ledger import BudgetLedger
@@ -38,6 +41,13 @@ class _DeadlineExceeded(Exception):
     """Raised when a graph execution outruns its wall-clock budget."""
 
 
+# Runs being resumed in this process, as (checkpointer, run id).
+# ponytail: per process only. A durable checkpointer shared by several processes
+# needs an atomic claim in its own store.
+_resuming: set[tuple[int, str]] = set()
+_resuming_lock = threading.Lock()
+
+
 def _run_graph_isolated(
     graph: Any,
     payload: Any,
@@ -45,6 +55,7 @@ def _run_graph_isolated(
     config: dict[str, Any],
     inspect_config: dict[str, Any] | None,
     hard_timeout_s: float | None = None,
+    on_done: Callable[[], None] | None = None,
 ) -> tuple[Any, bool, list[Any]]:
     """Invoke a compiled graph in a dedicated thread; return state + pause info.
 
@@ -76,6 +87,9 @@ def _run_graph_isolated(
             box["ok"] = (state, paused, payloads)
         except BaseException as exc:  # re-raised on the caller thread below
             box["error"] = exc
+        finally:
+            if on_done is not None:
+                on_done()  # also when the caller has already timed out
 
     # Daemon thread + bounded join: a runner that hangs (e.g. an LLM HTTP call
     # with no client timeout) no longer blocks the caller forever and dies with
@@ -126,6 +140,8 @@ class GraphExecutor(Protocol):
         *,
         run_id: str,
         event: Any,
+        needs_yes: Mapping[str, frozenset[str]] | None = None,
+        step: str | None = None,
     ) -> ExecutionResult: ...
 
 
@@ -225,6 +241,8 @@ class LangGraphExecutor:
             "budget_max_fanout": concrete.spec.budget.max_fanout,
             "wall_deadline_monotonic": deadline,
             "run_id": run_id,
+            # Checkpointed, so a resume can tell if the recorded plan was edited.
+            "plan_hash": plan_hash(concrete.spec),
         }
         # A fresh budget ledger for this graph, registered by run_id so the
         # spawn_subgraph runner can reserve against ONE pool across concurrent
@@ -279,7 +297,8 @@ class LangGraphExecutor:
             ok=False,
             error=(
                 f"wall-clock deadline ({concrete.spec.budget.max_wall_seconds}s) "
-                f"exceeded"
+                "exceeded; no new step will start, but one already running may "
+                "still finish"
             ),
             paused=False,
             interrupt_payloads=[],
@@ -291,8 +310,23 @@ class LangGraphExecutor:
         *,
         run_id: str,
         event: Any,
+        needs_yes: Mapping[str, frozenset[str]] | None = None,
+        step: str | None = None,
     ) -> ExecutionResult:
+        """Continue a paused run with ``event``.
+
+        A wait node in ``needs_yes`` takes only an explicit yes or no, or, if it
+        maps to some answers, one of those or a no. Any other event raises and
+        leaves the run paused.
+
+        ``step`` names the wait node being answered. It is required when several
+        are open, and for a ``needs_yes`` node in a plan with other waits: without
+        it, one yes sent twice would also answer the next question. A no needs no
+        name, since it ends the run.
+        """
         from langgraph.types import Command
+
+        from app.runtime.wait_for_event import RESUME_EVENT_KEY, is_refusal
 
         if self._checkpointer is None:
             raise RuntimeError(
@@ -303,6 +337,60 @@ class LangGraphExecutor:
 
         concrete = _coerce_compiled_graph(compiled)
         config = self._invoke_config(concrete.spec, run_id)
+        claim = (id(self._checkpointer), run_id)
+        with _resuming_lock:
+            if claim in _resuming:
+                raise RuntimeError(
+                    f"run {run_id!r} is already being resumed; if that resume timed "
+                    "out, its last step is still running"
+                )
+            _resuming.add(claim)
+
+        def release() -> None:
+            with _resuming_lock:
+                _resuming.discard(claim)
+
+        try:
+            # Checked under the claim: a resume that just finished has used it up.
+            snapshot = concrete.graph.get_state(config)
+            pending, payloads = _inspect_pending_interrupts(concrete.graph, config)
+            if not pending:
+                raise RuntimeError(f"run {run_id!r} has no pending pause")
+            waits = {
+                n.id for n in concrete.spec.nodes if n.kind == NodeKind.WAIT_FOR_EVENT
+            }
+            asked = {
+                p["node_id"]: p
+                for p in payloads
+                if isinstance(p, dict) and p.get("node_id") in waits
+            }
+            _check_answer(
+                concrete.spec,
+                run_id,
+                asked,
+                event=event,
+                step=step,
+                needs_yes=needs_yes or {},
+                waited_s=_seconds_since(snapshot.created_at),
+            )
+            # A host's own runner that calls interrupt() gets the event as it is.
+            answer: Any = {RESUME_EVENT_KEY: event} if asked else event
+            if len(asked) > 1:
+                # Several are open: LangGraph wants the answer under each one's id.
+                # A no ends the run, so it answers all of them.
+                answer = {
+                    i.id: answer
+                    for i in snapshot.interrupts
+                    if is_refusal(event) or i.value == asked.get(step or "")
+                }
+            paused_hash = snapshot.values.get("metadata", {}).get("plan_hash")
+            if paused_hash not in (None, plan_hash(concrete.spec)):
+                raise RuntimeError(
+                    f"the recorded plan of run {run_id!r} changed while it was paused"
+                )
+        except BaseException:
+            release()
+            raise
         # A resumed run gets a FRESH wall-clock deadline minted from the spec's
         # granted max_wall_seconds. The original deadline in the checkpointed
         # metadata is a `time.monotonic()` value — expired after any real
@@ -321,12 +409,13 @@ class LangGraphExecutor:
                 state, paused, payloads = _run_graph_isolated(
                     concrete.graph,
                     Command(
-                        resume=event,
+                        resume=answer,
                         update={"metadata": {"wall_deadline_monotonic": deadline}},
                     ),
                     config=config,
                     inspect_config=config,
                     hard_timeout_s=max(0.0, deadline - time.monotonic()),
+                    on_done=release,
                 )
             except _DeadlineExceeded:
                 return self._timeout_result(concrete, run_id)
@@ -380,6 +469,58 @@ def _coerce_compiled_graph(compiled: CompiledGraph) -> _LangGraphCompiledGraph:
             "LangGraphExecutor received a graph compiled by another executor"
         )
     return compiled
+
+
+def _seconds_since(created_at: str | None) -> float:
+    if not created_at:
+        return 0.0
+    return (datetime.now(UTC) - datetime.fromisoformat(created_at)).total_seconds()
+
+
+def _check_answer(
+    spec: GraphSpec,
+    run_id: str,
+    asked: Mapping[str, dict[str, Any]],
+    *,
+    event: Any,
+    step: str | None,
+    needs_yes: Mapping[str, frozenset[str]],
+    waited_s: float,
+) -> None:
+    """Raise unless ``event`` clearly answers a question that is still open."""
+    from app.runtime.wait_for_event import is_refusal, is_yes
+
+    names = ", ".join(map(repr, sorted(asked)))
+    if step is not None and step not in asked:
+        raise ValueError(
+            f"run {run_id!r} is not waiting at step {step!r}, but at {names}"
+        )
+    if is_refusal(event):
+        return
+    several = sum(n.kind == NodeKind.WAIT_FOR_EVENT for n in spec.nodes) > 1
+    if step is None and (len(asked) > 1 or (several and asked.keys() & needs_yes)):
+        raise ValueError(
+            f"run {run_id!r} asks more than one question, so name the step you are "
+            f"answering: step={names.replace(', ', ' or ')}; it is still paused"
+        )
+    for name in [step] if step is not None else asked:
+        # ponytail: counted from the last checkpoint, so answering one of several
+        # open waits restarts the clock of the others.
+        limit = asked[name].get("timeout_seconds")
+        if limit is not None and waited_s > limit:
+            raise ValueError(
+                f"step {name!r} of run {run_id!r} waited longer than its "
+                f"{limit}s limit; the run can only be refused now"
+            )
+        routes = needs_yes.get(name)
+        if routes is None:
+            continue
+        if not (event in sorted(routes) if routes else is_yes(event)):
+            yes = ", ".join(map(repr, sorted(routes))) or '{"approved": true}'
+            raise ValueError(
+                f"run {run_id!r} is waiting for approval of a protected step, "
+                f'so answer {yes} or {{"approved": false}}; it is still paused'
+            )
 
 
 def _config_for(run_id: str) -> dict[str, Any]:

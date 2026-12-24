@@ -13,11 +13,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
+from langchain_core.tools import BaseTool
+
 from app.governance import CatalogPlanner, CostModel
 from app.models import DynamicRunState, GraphSpec, NodeKind
 from app.policy import ExecutionPolicy
 from app.recording import Recorder
+from app.registry import DEFAULT_TOOLS, Registry
 from app.runtime import (
+    DEFAULT_FAKE_TOOLS,
     ArtifactSink,
     ChatLlmRunner,
     FileArtifactSink,
@@ -25,18 +29,21 @@ from app.runtime import (
     LlmReduceRunner,
     ModelRef,
     NodeRunner,
-    build_grounded_tool_runner,
+    build_grounded_tools,
     build_llm_subagents,
     default_model_providers,
     make_emit_artifact_runner,
     make_spawn_subagent_runner,
+    make_tool_call_runner,
 )
 from app.runtime.gauntlet import (
     build_gauntlet_runner,
     build_provider_critic,
     make_length_critic,
 )
+from app.runtime.host_tools import as_tool_callable, tool_spec
 from app.runtime.model_providers import ProviderRegistry
+from app.runtime.runners import echo_tool
 from app.runtime.subgraph import build_spawn_subgraph_runner, make_child_launcher
 from app.supervisor import (
     LLMPlanner,
@@ -168,6 +175,7 @@ def _build_planner(
     chat_callbacks: list[Any] | None = None,
     planner_guidance: str | None = None,
     policy: ExecutionPolicy | None = None,
+    registry: Registry | None = None,
 ) -> Planner:
     if config.fixed_spec is not None:
         return StaticPlanner(config.fixed_spec)
@@ -180,6 +188,7 @@ def _build_planner(
         structured = provider.build_structured_output(ref, GraphSpec)
         return LLMPlanner(
             structured,
+            registry=registry,
             guidance=planner_guidance,
             executable_reduce_strategies=_LLM_REDUCE_STRATEGIES,
         )
@@ -193,10 +202,12 @@ def _build_runners(
     model_providers: ProviderRegistry,
     artifact_sink: ArtifactSink | None = None,
     chat_callbacks: list[Any] | None = None,
+    tools: Mapping[str, BaseTool] | None = None,
 ) -> dict[NodeKind, NodeRunner]:
     sink = artifact_sink or FileArtifactSink(root_dir=runs_dir)
     emit_runner = make_emit_artifact_runner(sink)
     runners: dict[NodeKind, NodeRunner] = {NodeKind.EMIT_ARTIFACT: emit_runner}
+    tools = tools or {}
 
     if config.planner == "llm":
         # Build one chat model per distinct role ref, sharing a client when
@@ -219,9 +230,16 @@ def _build_runners(
         runners[NodeKind.SPAWN_SUBAGENT] = make_spawn_subagent_runner(
             build_llm_subagents(chat_model=chat_for(config.subagent_ref))
         )
-        runners[NodeKind.TOOL_CALL] = build_grounded_tool_runner()
+        runners[NodeKind.TOOL_CALL] = make_tool_call_runner(
+            build_grounded_tools()
+            | {name: as_tool_callable(tool) for name, tool in tools.items()}
+        )
     else:
         runners[NodeKind.LLM_CALL] = mock_llm_runner
+        # Mock runs echo host tools too: a dry run must not cause real effects.
+        runners[NodeKind.TOOL_CALL] = make_tool_call_runner(
+            DEFAULT_FAKE_TOOLS | {name: echo_tool(name) for name in tools}
+        )
 
     return runners
 
@@ -238,6 +256,7 @@ def build_supervisor(
     max_plan_attempts: int = 1,
     planner_guidance: str | None = None,
     cost_model: CostModel | None = None,
+    tools: Mapping[str, BaseTool] | None = None,
 ) -> Supervisor:
     """Construct a Supervisor wired for `config`.
 
@@ -252,8 +271,15 @@ def build_supervisor(
     budget than the host allows. `cost_model` prices plans for the cost gate
     (default: `policy.cost_model`); unset model routing is filled from this
     run's role models. The policy itself is never rewritten, so receipts hash
-    the policy exactly as the host configured it.
+    the policy exactly as the host configured it. `tools` are host-registered
+    tools by name (see `resolve_host_tools`), added to the built-in ones.
     """
+
+    tools = tools or {}
+    registry = Registry(
+        tools=DEFAULT_TOOLS | tools.keys(),
+        tool_specs={name: tool_spec(tool) for name, tool in tools.items()},
+    )
 
     effective_policy = policy or ExecutionPolicy()
     effective_cost_model = with_cost_defaults(
@@ -269,6 +295,7 @@ def build_supervisor(
         chat_callbacks=chat_callbacks,
         planner_guidance=planner_guidance,
         policy=effective_policy,
+        registry=registry,
     )
     runners = _build_runners(
         config,
@@ -276,8 +303,10 @@ def build_supervisor(
         model_providers=providers,
         artifact_sink=artifact_sink,
         chat_callbacks=chat_callbacks,
+        tools=tools,
     )
     executor = LangGraphExecutor(
+        registry=registry,
         runners=runners,
         checkpointer=checkpointer,
         strict_runners=config.strict_runners,
@@ -290,6 +319,7 @@ def build_supervisor(
     launcher = make_child_launcher(
         planner=planner,
         executor=executor,
+        registry=registry,
         recorder=recorder,
         policy=effective_policy,
         # An LLM planner's runtime planning call is a real model call and
@@ -328,6 +358,7 @@ def build_supervisor(
         max_plan_attempts=max_plan_attempts,
         run_models=run_models,
         cost_model=effective_cost_model,
+        registry=registry,
     )
 
 

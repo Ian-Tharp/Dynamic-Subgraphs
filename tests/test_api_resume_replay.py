@@ -69,6 +69,22 @@ def test_resume_completes_paused_run(tmp_path) -> None:
     assert resumed.json()["status"] == "ok"
 
 
+def test_refusing_a_paused_run_ends_it(tmp_path) -> None:
+    client = _client(tmp_path)
+    created = client.post(
+        "/runs", json={"prompt": "go", "run_id": "wait-no", "mode": "sync"}
+    )
+    assert created.status_code == 200
+    assert created.json()["status"] == "paused"
+
+    resumed = client.post(
+        "/runs/wait-no/resume",
+        json={"event": {"approved": False}},
+    )
+    assert resumed.status_code == 200
+    assert resumed.json()["status"] == "rejected"
+
+
 def test_resume_returns_a_receipt_that_verifies(tmp_path) -> None:
     from app.governance import verify_receipt
 

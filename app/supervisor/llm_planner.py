@@ -43,7 +43,7 @@ Hard rules:
   will be rejected at compile time:
     {executable_kinds}
 - `tool_call` nodes may only reference tools from this allowlist:
-    {tools}
+    {tools}{tool_details}
 - `spawn_subagent` nodes may only reference subagents from this allowlist:
     {subagents}
 - The graph must have at least one START -> ... -> END path.
@@ -54,7 +54,11 @@ Hard rules:
 
 Required params per executable kind (omitting these will fail validation):
 - `llm_call`  -> {{ "instruction": "<non-empty string>" }}
-- `tool_call` -> {{ "tool_name": "<allowlisted>", "args": {{...}} }}
+- `tool_call` -> {{ "tool_name": "<allowlisted>", "args": {{...}},
+                   "args_from": {{ "<argument>": "<state_key>" }} (optional) }}
+  `args` holds values you know now. To pass an earlier node's output, use
+  `args_from`: it maps an argument name to the state key that fills it at
+  runtime, and every key it names must also be in this node's `inputs`.
 - `spawn_subagent` -> {{ "agent_name": "<allowlisted>",
                         "task": "<what you want them to do>" }}
   Use a subagent when the task benefits from a role-specialized point of
@@ -76,7 +80,9 @@ Required params per executable kind (omitting these will fail validation):
   item to each worker under `state.values["item"]`. So an `llm_call` child's
   `instruction` should reference "the item in upstream state" (the model
   will see it as `- item: <value>` in the upstream-state block). A
-  `tool_call` child receives the item automatically as `args.item`.
+  `tool_call` child receives the item automatically as `args.item`, or,
+  when the tool has no `item` argument, as the one required argument you
+  leave unset.
   The parallel_map node's `outputs` should declare one key — the final
   ordered list of per-item results lands there. The list at `over` must
   be produced by an upstream node's `outputs`.
@@ -213,6 +219,26 @@ corrected spec; do not narrate.
 """
 
 
+# Tool descriptions can come from an MCP server; keep one from crowding out the rest.
+_MAX_TOOL_DESCRIPTION_CHARS = 500
+
+
+def _describe_tools(registry: Registry) -> str:
+    """One line per tool that has a schema: its arguments and what it does."""
+    lines = []
+    for name in sorted(registry.tools & registry.tool_specs.keys()):
+        spec = registry.tool_specs[name]
+        required = set(spec.parameters.get("required") or ())
+        args = ", ".join(
+            f"{arg}: {prop.get('type', 'any') if isinstance(prop, dict) else 'any'}"
+            f"{'' if arg in required else ' (optional)'}"
+            for arg, prop in (spec.parameters.get("properties") or {}).items()
+        )
+        about = " ".join(spec.description.split())[:_MAX_TOOL_DESCRIPTION_CHARS]
+        lines.append(f"\n    - {name}({args}): {about}")
+    return "".join(lines)
+
+
 class PlannerError(DynamicSubgraphsError, RuntimeError):
     """Raised when the planner cannot produce a valid GraphSpec."""
 
@@ -266,6 +292,7 @@ class LLMPlanner:
         )
         base_prompt = system_prompt or PLANNER_SYSTEM_PROMPT.format(
             tools=", ".join(sorted(self._registry.tools)) or "(none)",
+            tool_details=_describe_tools(self._registry),
             subagents=", ".join(sorted(self._registry.subagents)) or "(none)",
             executable_kinds=", ".join(sorted(k.value for k in self._executable_kinds))
             or "(none)",

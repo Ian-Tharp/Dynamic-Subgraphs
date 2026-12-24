@@ -51,6 +51,25 @@ def run_halted(state: Mapping[str, Any]) -> bool:
     return bool(state.get("errors"))
 
 
+def past_deadline_error(
+    state: Mapping[str, Any], node_id: str
+) -> dict[str, Any] | None:
+    """An error entry if the run is out of time, else None.
+
+    The caller stopped waiting at the deadline, but the abandoned thread is still
+    here. Without this it would go on to start more steps, such as a payment, after
+    the run was reported as failed.
+    """
+    deadline = (state.get("metadata", {}) or {}).get("wall_deadline_monotonic")
+    if deadline is None or monotonic() < float(deadline):
+        return None
+    return {
+        "node_id": node_id,
+        "message": f"node '{node_id}' not started: the run is out of time",
+        "type": "WallClockExceeded",
+    }
+
+
 _MAX_RESERVATION_WAIT_SECONDS = 600.0
 
 
@@ -86,6 +105,8 @@ def make_node_wrapper(
     def _run(state: DynamicRunState) -> DynamicRunState | Command:
         if run_halted(state):
             return {}  # type: ignore[typeddict-item]
+        if (late := past_deadline_error(state, node.id)) is not None:
+            return Command(update={"errors": [late]}, goto=END)
         started_at = datetime.now(UTC)
         started_perf = perf_counter()
         started = TraceEvent(

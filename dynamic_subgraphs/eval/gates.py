@@ -36,8 +36,14 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from app.governance.plan_gate import node_tools
 from app.models import GraphSpec, NodeKind
-from app.registry import RegistryValidationError, validate_graph_spec
+from app.registry import (
+    DEFAULT_TOOLS,
+    Registry,
+    RegistryValidationError,
+    validate_graph_spec,
+)
 from dynamic_subgraphs.eval.types import (
     QUALITY_FLOOR_DEFAULT,
     ComponentVerdict,
@@ -284,7 +290,10 @@ def _split_cost(
 
 def _score_plan_validity(spec: GraphSpec) -> ScoreComponent:
     try:
-        validate_graph_spec(spec)
+        # The run already enforced its tool allowlist; host tools aren't known here,
+        # so only the shape of the plan is re-checked.
+        tools = {tool for node in spec.nodes for tool in node_tools(node)}
+        validate_graph_spec(spec, Registry(tools=DEFAULT_TOOLS | tools))
         valid = True
     except RegistryValidationError:
         valid = False

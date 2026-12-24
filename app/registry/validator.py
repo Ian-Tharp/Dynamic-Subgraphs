@@ -79,7 +79,7 @@ def validate_graph_spec(
         effective.allowed_tools != reg.tools
         or effective.allowed_subagents != reg.subagents
     ):
-        reg = Registry(
+        reg = reg.narrowed(
             tools=effective.allowed_tools,
             subagents=effective.allowed_subagents,
         )
@@ -181,6 +181,7 @@ def validate_graph_spec(
     issues.extend(_detect_cycles(spec, {n.id for n in normalized_nodes}))
     issues.extend(_validate_branches(normalized_nodes, spec.edges))
     issues.extend(_validate_gauntlets(normalized_nodes))
+    issues.extend(_validate_args_from(normalized_nodes))
 
     if issues:
         raise RegistryValidationError(issues)
@@ -480,6 +481,26 @@ def _validate_gauntlets(nodes: list[NodeSpec]) -> list[RegistryValidationIssue]:
                     message=(
                         f"gauntlet '{node.id}' has reference_key '{reference_key}' "
                         f"but does not declare it in inputs"
+                    ),
+                    node_id=node.id,
+                    field="inputs",
+                )
+            )
+    return issues
+
+
+def _validate_args_from(nodes: list[NodeSpec]) -> list[RegistryValidationIssue]:
+    """Every `args_from` state key must be a declared input, so provenance and the
+    data-flow gate see what a tool call reads."""
+    issues: list[RegistryValidationIssue] = []
+    for node in nodes:
+        for key in sorted(node.args_from_keys - set(node.inputs)):
+            issues.append(
+                RegistryValidationIssue(
+                    code="args_from_key_not_in_inputs",
+                    message=(
+                        f"node '{node.id}' fills a tool argument from state key "
+                        f"'{key}' but does not declare it in inputs"
                     ),
                     node_id=node.id,
                     field="inputs",

@@ -261,7 +261,7 @@ def _reads(node: NodeSpec) -> set[str] | None:
         if kind != NodeKind.PARALLEL_MAP
     ):
         return None
-    keys = set(node.inputs)
+    keys = set(node.inputs) | node.args_from_keys
     for name in _STATE_KEY_PARAMS:
         value = node.params.get(name)
         keys.update([value] if isinstance(value, str) else value or ())
@@ -310,6 +310,38 @@ def _steps(spec: GraphSpec, node_ids: set[str]) -> dict[str, tuple[int, int]]:
                 max(steps[p][1] for p in before) + length[nid],
             )
     return steps
+
+
+def _may_run_twice(spec: GraphSpec) -> set[str]:
+    """Nodes that can run more than once in one run.
+
+    A node with several incoming edges runs once per distinct path length. Paths
+    are compared by their plain step count plus the parallel_maps on them, whose
+    length is only known at runtime. Two routes of a branch count as well, though
+    only one of them is taken: a safe refusal, not an exact answer.
+    """
+    kinds = {n.id: n.kind for n in spec.nodes}
+    preds: dict[str, list[str]] = {}
+    for edge in spec.edges:
+        preds.setdefault(edge.to, []).append(edge.from_)
+    lengths: dict[str, tuple[int, tuple[str, ...]] | None] = {
+        SPECIAL_NODE_START: (0, ())
+    }
+
+    def length(nid: str) -> tuple[int, tuple[str, ...]] | None:
+        """The one path length from START, or None if there are several."""
+        if nid not in lengths:
+            before = {length(p) for p in preds.get(nid, ())}
+            lengths[nid] = None
+            if len(before) == 1 and (only := before.pop()) is not None:
+                steps, maps = only
+                if kinds.get(nid) == NodeKind.PARALLEL_MAP:
+                    lengths[nid] = (steps, tuple(sorted((*maps, nid))))
+                else:
+                    lengths[nid] = (steps + 1, maps)
+        return lengths[nid]
+
+    return {n.id for n in spec.nodes if preds.get(n.id) and length(n.id) is None}
 
 
 def _with_state_reads(
@@ -459,6 +491,57 @@ def _gate_capabilities(
     return GateDecision("capabilities", not out, tuple(out))
 
 
+def _protected_nodes(spec: GraphSpec, policy: ExecutionPolicy) -> set[str]:
+    """Nodes that change state, or that the policy says need a gate."""
+    tools = policy.tools_in_classes(
+        policy.state_changing_classes | policy.gate_required_classes
+    )
+    return {
+        n.id
+        for n in spec.nodes
+        if (
+            n.kind in policy.state_changing_node_kinds
+            and n.kind not in policy.gate_node_kinds
+        )
+        or any(t in tools for t in node_tools(n))
+    }
+
+
+def waits_needing_a_yes(
+    spec: GraphSpec, policy: ExecutionPolicy
+) -> dict[str, frozenset[str]]:
+    """Waits that a protected node can follow without another wait in between.
+
+    Each maps to the answers that count as a clear choice besides yes and no. That
+    is empty, unless a branch picks its route from the answer itself: then naming a
+    route is the choice, and a plain yes names none.
+    """
+    waits = {n.id: n for n in spec.nodes if n.kind == NodeKind.WAIT_FOR_EVENT}
+    adj = _adjacency(spec, {n.id for n in spec.nodes})
+    protected = _protected_nodes(spec, policy)
+    out: dict[str, frozenset[str]] = {}
+    for wid, wait in waits.items():
+        if not protected & _reachable(adj, wid, blocked=set(waits)):
+            continue
+        # Only if no other node can write the key the branch reads. Otherwise it
+        # could follow a value the person never gave.
+        deciding = {
+            n.id: frozenset(map(str, n.params.get("branches") or ()))
+            for n in spec.nodes
+            if n.kind == NodeKind.BRANCH
+            and n.params.get("decision_key") == wait.result_key
+            and not any(_may_read(n, o) for o in spec.nodes if o.id != wid)
+        }
+        blocked = set(waits) | set(deciding)
+        if protected & _reachable(adj, wid, blocked=blocked):
+            out[wid] = frozenset()  # also reachable without the branch
+        else:
+            reached = _reachable(adj, wid, blocked=set(waits))
+            arms = [routes for nid, routes in deciding.items() if nid in reached]
+            out[wid] = frozenset.intersection(*arms)
+    return out
+
+
 def _gate_data_flow(spec: GraphSpec, policy: ExecutionPolicy) -> GateDecision:
     out: list[PolicyViolation] = []
     node_ids = {n.id for n in spec.nodes}
@@ -507,6 +590,19 @@ def _gate_data_flow(spec: GraphSpec, policy: ExecutionPolicy) -> GateDecision:
                     field="edges",
                 )
             )
+    protected = _protected_nodes(spec, policy)
+    for nid in sorted(protected & _may_run_twice(spec) if protected else ()):
+        out.append(
+            PolicyViolation(
+                "data_flow",
+                "protected_node_may_run_twice",
+                f"node '{nid}' can be reached by paths of different lengths, so it "
+                "could run more than once; give it one incoming path, or use a "
+                "separate node for each route",
+                node_id=nid,
+                field="edges",
+            )
+        )
     return GateDecision(
         "data_flow",
         not out,

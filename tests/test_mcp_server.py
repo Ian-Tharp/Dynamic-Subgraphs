@@ -135,6 +135,7 @@ def test_resume_is_up_to_the_human(tmp_path, mode, answer, resumed) -> None:
 
     assert len(asked) == 1
     assert "'w'" in asked[0] and '{"ok": "by-agent"}' in asked[0]
+    assert "Run paused waiting for" in asked[0]
     assert out.is_error is not resumed
     assert ("final" in run.structured_content["values"]) is resumed
 
@@ -193,4 +194,8 @@ def test_the_model_never_sees_an_approval_argument(tmp_path) -> None:
 
     tools = {t.name: t for t in _run(main)}
 
-    assert set(tools["resume_run"].input_schema["properties"]) == {"run_id", "event"}
+    assert set(tools["resume_run"].input_schema["properties"]) == {
+        "run_id",
+        "event",
+        "step",
+    }

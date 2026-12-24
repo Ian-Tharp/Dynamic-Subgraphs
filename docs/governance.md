@@ -50,6 +50,18 @@ Tools are grouped into named classes. Two rules use them:
   tool node may not reach a tool in these classes unless every path between
   them passes a gate node. Node kinds in `state_changing_node_kinds` (for
   example `emit_artifact`) are protected the same way.
+- **Only a clear yes.** When a tool in either kind of class comes next, a paused run
+  continues only with `true` or `{"approved": true}`. `false` or
+  `{"approved": false}` ends it as `rejected`. Any other event is refused and the run
+  stays paused. If a `branch` picks its route from the answer, name the route
+  instead of `true`. A wait with no such tool after it takes any event.
+- **One answer per question.** In a plan with several waits, an approval must name
+  the waiting step: `resume(run_id, {"approved": True}, step="cfo")`. A yes sent
+  twice then can't also answer the next question. A yes that comes after the wait's
+  `timeout_seconds` is refused too; you can still reject the run.
+- **No double runs.** A tool in either kind of class is refused if paths of
+  different lengths can reach it (`protected_node_may_run_twice`), because a node
+  runs once per distinct path length. Use a separate node for each route.
 - **Gate-required classes** (`gate_required_classes`): a tool in these classes
   needs a gate node on every path from START.
 
@@ -63,7 +75,7 @@ rule also follows those reads:
 
 - `llm_call`, `spawn_subagent` and a `parallel_map` of `llm_call` see the whole
   state. Other kinds read only the keys they name (`inputs`, `input_keys`,
-  `content_key`, `decision_key`, `over`, `inputs_from`, `reference_key`).
+  `content_key`, `decision_key`, `over`, `inputs_from`, `reference_key`, the keys in `args_from`).
 - Keys the runtime makes up count too: `<id>_results` and `<id>_event` when a
   `parallel_map` or `wait_for_event` declares no output, and the per-item
   `<key>__<n>` slots a `parallel_map` writes and joins.

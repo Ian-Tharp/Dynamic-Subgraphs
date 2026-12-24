@@ -40,6 +40,8 @@ class RunStatus(StrEnum):
     EXECUTION_FAILED = "execution_failed"
     RECORD_FAILED = "record_failed"
     RESUME_FAILED = "resume_failed"
+    # A person refused at a `wait_for_event` node, so nothing after it ran.
+    REJECTED = "rejected"
     REPLAY_FAILED = "replay_failed"
     # Transient: routes straight back to `plan`, never a final status.
     PLAN_REPAIR_NEEDED = "plan_repair_needed"
@@ -58,6 +60,7 @@ DEFER_STATUSES: frozenset[RunStatus] = frozenset(
         RunStatus.COMPILE_FAILED,
         RunStatus.RECORD_FAILED,
         RunStatus.RESUME_FAILED,
+        RunStatus.REJECTED,
         RunStatus.REPLAY_FAILED,
     }
 )
@@ -77,6 +80,7 @@ class SupervisorState(TypedDict, total=False):
         - "execution_failed"     runner exception inside a node
         - "record_failed"        result exists but couldn't be persisted
         - "resume_failed"        executor or recorder errored during resume
+        - "rejected"             a person refused at a wait_for_event node
         - "replay_failed"        executor or recorder errored during replay
 
     Transient (never a final status — always routes straight back to `plan`):

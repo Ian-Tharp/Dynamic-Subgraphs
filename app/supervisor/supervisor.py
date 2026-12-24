@@ -19,11 +19,13 @@ from app.governance import (
     policy_decision_events,
     policy_hash,
 )
+from app.governance.plan_gate import waits_needing_a_yes
 from app.models import GraphSpec
 from app.policy import ExecutionPolicy
 from app.recording import Recorder, RunRecord
-from app.registry import RegistryValidationError, validate_graph_spec
+from app.registry import Registry, RegistryValidationError, validate_graph_spec
 from app.runtime import ExecutionResult, GraphExecutor
+from app.runtime.wait_for_event import REJECTED_ERROR_TYPE
 from app.supervisor.graph import build_supervisor_graph
 from app.supervisor.iteration import (
     IterationContext,
@@ -35,7 +37,7 @@ from app.supervisor.iteration import (
     build_replan_prompt,
 )
 from app.supervisor.planner import Planner
-from app.supervisor.responses import render_interrupt_label, render_value_summary
+from app.supervisor.responses import render_pause, render_value_summary
 from app.supervisor.state import RunStatus
 
 logger = logging.getLogger(__name__)
@@ -89,6 +91,7 @@ class Supervisor:
         max_plan_attempts: int = 1,
         run_models: Iterable[str] = (),
         cost_model: CostModel | None = None,
+        registry: Registry | None = None,
     ) -> None:
         self._planner = planner
         self._executor = executor
@@ -101,6 +104,7 @@ class Supervisor:
         self._run_models = tuple(sorted(set(run_models)))
         # Prices/caps/routing for the cost gate (overrides policy.cost_model).
         self._cost_model = cost_model
+        self._registry = registry
         self._graph = build_supervisor_graph(
             planner=planner,
             executor=executor,
@@ -109,6 +113,7 @@ class Supervisor:
             max_plan_attempts=self._max_plan_attempts,
             run_models=self._run_models,
             cost_model=cost_model,
+            registry=registry,
         ).compile()
 
     @property
@@ -405,7 +410,7 @@ class Supervisor:
         # (the recorded budget is otherwise trusted verbatim). Idempotent when
         # the policy is unchanged. Re-stamps the granted budget.
         try:
-            spec = validate_graph_spec(spec, policy=self._policy)
+            spec = validate_graph_spec(spec, self._registry, policy=self._policy)
         except RegistryValidationError as exc:
             return SupervisorResult(
                 run_id=effective_new_run_id,
@@ -528,11 +533,9 @@ class Supervisor:
 
         if result.paused:
             status = RunStatus.PAUSED
-            label = render_interrupt_label(result.interrupt_payloads)
             response = (
                 f"Replay of {run_id!r} as {effective_new_run_id!r} paused "
-                f"waiting for {label}. "
-                f"Call supervisor.resume(run_id, event=...) to continue."
+                f"{render_pause(spec, result)}"
             )
         elif result.ok:
             status = RunStatus.OK
@@ -570,7 +573,9 @@ class Supervisor:
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         return f"{original_run_id}_replay_{timestamp}"
 
-    def resume(self, run_id: str, *, event: Any) -> SupervisorResult:
+    def resume(
+        self, run_id: str, *, event: Any, step: str | None = None
+    ) -> SupervisorResult:
         """Resume a previously-paused run by feeding it the awaited event.
 
         Loads the spec the recorder persisted on the original run, re-checks
@@ -578,7 +583,8 @@ class Supervisor:
         while the run waited for approval does not get it resumed), compiles
         it (state is restored from the executor's checkpointer), resumes
         execution with the event payload, and records the updated state
-        (overwriting the previous run directory).
+        (overwriting the previous run directory). ``step`` names the
+        ``wait_for_event`` node being answered; see ``GraphExecutor.resume``.
 
         Like ``run``/``replay``, the result carries a fresh provenance receipt
         that is written to ``receipt.json`` and verifies against the rewritten
@@ -586,7 +592,7 @@ class Supervisor:
         """
 
         started_at = self._original_started_at(run_id)
-        result = self._resume(run_id, event=event)
+        result = self._resume(run_id, event=event, step=step)
         return self._with_receipt(result, started_at=started_at)
 
     def _original_started_at(self, run_id: str) -> datetime:
@@ -601,7 +607,7 @@ class Supervisor:
                 logger.debug("no usable receipt for %r", run_id, exc_info=True)
         return datetime.now(UTC)
 
-    def _resume(self, run_id: str, *, event: Any) -> SupervisorResult:
+    def _resume(self, run_id: str, *, event: Any, step: str | None) -> SupervisorResult:
         errors: list[dict] = []
 
         try:
@@ -711,7 +717,15 @@ class Supervisor:
             )
 
         try:
-            result = self._executor.resume(compiled, run_id=run_id, event=event)
+            # Passed only when it matters, so an executor that can't check it fails
+            # instead of ignoring it, and others keep working.
+            needs_yes = waits_needing_a_yes(spec, self._policy)
+            extra: dict[str, Any] = {"needs_yes": needs_yes} if needs_yes else {}
+            if step is not None:
+                extra["step"] = step
+            result = self._executor.resume(
+                compiled, run_id=run_id, event=event, **extra
+            )
             # The gate's decisions live on the trace, not in checkpointed state,
             # so the resumed trace lacks them: prepend them again, exactly as
             # run()/replay() do, so trace.jsonl backs the receipt.
@@ -753,17 +767,19 @@ class Supervisor:
 
         if result.paused:
             status = RunStatus.PAUSED
-            label = render_interrupt_label(result.interrupt_payloads)
-            response = (
-                f"Run paused again waiting for {label}. "
-                f"Call supervisor.resume(run_id, event=...) to continue."
-            )
+            response = f"Run paused again {render_pause(spec, result)}"
         elif result.ok:
             status = RunStatus.OK
             response = (
                 f"Run resumed and completed. "
                 f"Produced {render_value_summary(result.state.get('values', {}))}."
             )
+        elif any(
+            e.get("type") == REJECTED_ERROR_TYPE
+            for e in result.state.get("errors") or []
+        ):
+            status = RunStatus.REJECTED
+            response = f"Run stopped: {result.error}. No later step ran."
         else:
             status = RunStatus.EXECUTION_FAILED
             response = f"Resumed run failed: {result.error or 'unknown error'}"

@@ -161,7 +161,7 @@ def build_server(service: GovernedRunService) -> MCPServer:
         )
 
     async def ask_human(
-        run_id: str, event: Any, ctx: Context
+        run_id: str, event: Any, ctx: Context, step: str | None = None
     ) -> ResumeApproval | Elicit[ResumeApproval]:
         """Have the client's user confirm a resume; the model can't answer this."""
 
@@ -187,8 +187,9 @@ def build_server(service: GovernedRunService) -> MCPServer:
             )
         shown = _clip(json.dumps(event, default=str), service.settings.max_value_chars)
         return Elicit(
-            f"An agent wants to resume the paused run {run_id!r} with this event: "
-            f"{shown}",
+            f"An agent wants to resume the paused run {run_id!r}"
+            f"{f' at step {step!r}' if step else ''} with this event: "
+            f"{shown}\n\n{service.pauses.get(run_id, '')}".rstrip(),
             ResumeApproval,
         )
 
@@ -207,6 +208,10 @@ def build_server(service: GovernedRunService) -> MCPServer:
             Any, Field(description="The event payload the run is waiting for.")
         ],
         approval: Annotated[ElicitationResult[ResumeApproval], Resolve(ask_human)],
+        step: Annotated[
+            str | None,
+            Field(description="The step being answered, if the run has several."),
+        ] = None,
     ) -> dict[str, Any]:
         """Resume a run paused on `wait_for_event` by supplying the event.
 
@@ -217,7 +222,7 @@ def build_server(service: GovernedRunService) -> MCPServer:
 
         if not (isinstance(approval, AcceptedElicitation) and approval.data.approve):
             raise ToolError(f"the user did not approve resuming run {run_id!r}")
-        return await _call(service.resume, run_id, event=event)
+        return await _call(service.resume, run_id, event=event, step=step)
 
     @server.tool(
         title="Replay a recorded run",

@@ -23,6 +23,8 @@ class LlmCallParams(BaseModel):
 class ToolCallParams(BaseModel):
     tool_name: str = Field(min_length=1)
     args: dict[str, Any] = Field(default_factory=dict)
+    # Arguments filled at runtime from the run state: {argument: state key}.
+    args_from: dict[str, str] = Field(default_factory=dict)
 
 
 class SpawnSubagentParams(BaseModel):

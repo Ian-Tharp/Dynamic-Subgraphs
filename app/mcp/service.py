@@ -181,6 +181,9 @@ class GovernedRunService:
         # the "is this id new?" check and then write into the same directory.
         self._reserved: set[str] = set()
         self._lock = threading.Lock()
+        # What each paused run waits for, to show the person who is asked. Kept from
+        # the live result, not read back from files that could have been edited.
+        self.pauses: dict[str, str] = {}
 
     # ------------------------------------------------------------------ info
 
@@ -267,7 +270,9 @@ class GovernedRunService:
             self._save_config(chosen_id, config)
         return self._payload(result, usage=_usage_dict(handler), policy=policy)
 
-    def resume(self, run_id: str, *, event: Any) -> dict[str, Any]:
+    def resume(
+        self, run_id: str, *, event: Any, step: str | None = None
+    ) -> dict[str, Any]:
         """Feed the awaited event to a paused run and continue it.
 
         The caller vouches for the event. The MCP server asks a human first,
@@ -281,7 +286,7 @@ class GovernedRunService:
             supervisor = self._supervisor(
                 config, policy=self.settings.policy, callbacks=[handler]
             )
-            result = supervisor.resume(run_id, event=event)
+            result = supervisor.resume(run_id, event=event, step=step)
         return self._payload(
             result, usage=_usage_dict(handler), policy=self.settings.policy
         )
@@ -509,6 +514,10 @@ class GovernedRunService:
             state = result.result.state
             values = dict(state.get("values", {}))
             artifacts = sorted(state.get("artifacts", {}).keys())
+        if result.status == "paused":
+            self.pauses[result.run_id] = result.response
+        elif result.status not in {"resume_failed", "policy_denied"}:  # still paused
+            self.pauses.pop(result.run_id, None)
         spec = result.validated_spec
         plan = None
         if spec is not None:

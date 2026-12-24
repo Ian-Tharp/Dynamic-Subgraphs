@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
 from pydantic import ValidationError as PydanticValidationError
 
 from app.models.graph_spec import NodeSpec
@@ -16,6 +20,21 @@ _RUNTIME_ROLLUP_KINDS: frozenset[NodeKind] = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class ToolSpec:
+    """What the planner and validator know about a host-registered tool."""
+
+    description: str = ""
+    # JSON Schema of the arguments object.
+    parameters: Mapping[str, Any] = field(default_factory=dict)
+
+
+def unfilled_args(parameters: Mapping[str, Any], given: Iterable[str]) -> list[str]:
+    """Required arguments of a tool that ``given`` leaves out."""
+    have = set(given)
+    return [name for name in parameters.get("required") or () if name not in have]
+
+
 class Registry:
     """Bounded vocabulary: which node kinds exist and what they may reference."""
 
@@ -25,10 +44,12 @@ class Registry:
         tools: frozenset[str] | None = None,
         subagents: frozenset[str] | None = None,
         kinds: dict[NodeKind, NodeKindDefinition] | None = None,
+        tool_specs: Mapping[str, ToolSpec] | None = None,
     ) -> None:
         self._tools = tools if tools is not None else DEFAULT_TOOLS
         self._subagents = subagents if subagents is not None else DEFAULT_SUBAGENTS
         self._kinds = kinds if kinds is not None else default_kind_definitions()
+        self._tool_specs = dict(tool_specs or {})
 
     @property
     def tools(self) -> frozenset[str]:
@@ -37,6 +58,65 @@ class Registry:
     @property
     def subagents(self) -> frozenset[str]:
         return self._subagents
+
+    @property
+    def tool_specs(self) -> Mapping[str, ToolSpec]:
+        """Descriptions and argument schemas, for the tools that have them."""
+        return self._tool_specs
+
+    def narrowed(self, *, tools: frozenset[str], subagents: frozenset[str]) -> Registry:
+        """This registry with smaller tool and subagent allowlists."""
+        return Registry(
+            tools=tools,
+            subagents=subagents,
+            kinds=self._kinds,
+            tool_specs=self._tool_specs,
+        )
+
+    def _tool_arg_issues(
+        self, node: NodeSpec, call: Mapping[str, Any], *, gets_item: bool
+    ) -> list[RegistryValidationIssue]:
+        """Check a tool call's argument names against the tool's schema.
+
+        ``gets_item``: a ``parallel_map`` child also receives the current item, as
+        ``item`` or as the one required argument the plan leaves unset.
+        """
+        spec = self._tool_specs.get(str(call.get("tool_name")))
+        properties = (spec.parameters.get("properties") or {}) if spec else {}
+        if spec is None:
+            return []
+        given = {*(call.get("args") or {}), *(call.get("args_from") or {})}
+        problems: list[str] = []
+        if properties and not spec.parameters.get("additionalProperties"):
+            unknown = sorted(given - set(properties))
+            if unknown:
+                problems.append(f"unknown argument(s) {', '.join(unknown)}")
+        if gets_item and "item" in properties:
+            given.add("item")
+            gets_item = False
+        missing = unfilled_args(spec.parameters, given)
+        if gets_item and properties and len(missing) != 1:
+            problems.append(
+                "leave exactly one required argument unset for the parallel_map "
+                f"item (unset now: {', '.join(missing) or 'none'})"
+            )
+        elif missing and not gets_item:
+            problems.append(f"missing argument(s) {', '.join(missing)}")
+        prefix = (
+            "params.child_params" if node.kind == NodeKind.PARALLEL_MAP else "params"
+        )
+        return [
+            RegistryValidationIssue(
+                code="invalid_tool_args",
+                message=(
+                    f"Tool '{call['tool_name']}': {problem}; it takes: "
+                    f"{', '.join(properties) or 'no arguments'}"
+                ),
+                node_id=node.id,
+                field=f"{prefix}.args",
+            )
+            for problem in problems
+        ]
 
     def allowed_kinds(self) -> frozenset[NodeKind]:
         return frozenset(self._kinds.keys())
@@ -123,6 +203,11 @@ class Registry:
                 )
             )
 
+        if isinstance(params, ToolCallParams):
+            issues.extend(
+                self._tool_arg_issues(node, params.model_dump(), gets_item=False)
+            )
+
         if isinstance(params, ParallelMapParams):
             child = params
             if child.child_kind == "tool_call":
@@ -144,6 +229,10 @@ class Registry:
                             node_id=node.id,
                             field="params.child_params.tool_name",
                         )
+                    )
+                else:
+                    issues.extend(
+                        self._tool_arg_issues(node, child.child_params, gets_item=True)
                     )
             elif child.child_kind == "llm_call" and not child.child_params.get(
                 "instruction"

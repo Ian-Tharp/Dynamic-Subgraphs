@@ -365,7 +365,9 @@ def flow_spec(make_node, make_edge):
 def test_tool_output_read_from_shared_state_is_denied(flow_spec, key, edges) -> None:
     report = check_plan_policy(flow_spec(key, *edges), PROTECT_ARTIFACTS)
 
-    assert _codes(report) == {"ungated_tool_to_state_change"}
+    assert _codes(report) - {"protected_node_may_run_twice"} == {
+        "ungated_tool_to_state_change"
+    }
     assert report.repairable
 
 

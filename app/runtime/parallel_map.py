@@ -37,7 +37,12 @@ from langgraph.types import Command, Send
 from app.models import DynamicRunState, NodeKind, NodeSpec, TraceEvent, TraceEventKind
 from app.runtime.budget_ledger import BudgetLedger
 from app.runtime.runners import NodeRunner
-from app.runtime.wrappers import node_counter_delta, reservation_wait, run_halted
+from app.runtime.wrappers import (
+    node_counter_delta,
+    past_deadline_error,
+    reservation_wait,
+    run_halted,
+)
 
 # Per-Send payload keys (live in state.values for the worker's branch only)
 # Fallback fan-out cap when metadata carries none (e.g. a direct-executor test
@@ -249,6 +254,8 @@ def make_parallel_map_worker(
     child_params_template: dict[str, Any] = dict(node.params.get("child_params", {}))
 
     def worker(state: DynamicRunState) -> Any:
+        if (late := past_deadline_error(state, node.id)) is not None:
+            return Command(update={"errors": [late]}, goto=END)
         values = state.get("values", {}) or {}
         item = values.get(_PM_ITEM_KEY)
         idx = values.get(_PM_INDEX_KEY, 0)

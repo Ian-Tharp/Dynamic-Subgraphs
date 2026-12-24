@@ -376,6 +376,42 @@ verify_receipt(r.receipt, f"runs/{r.receipt.recorder_run_id}", policy=policy).ok
 
 See [`docs/governance.md`](./docs/governance.md).
 
+### Your own tools, including MCP servers
+
+A plan can only call the built-in tools and ones you register. Pass functions, LangChain tools, or the
+tools of an MCP server:
+
+```python
+from langgraph.checkpoint.memory import MemorySaver
+from dynamic_subgraphs import (
+    DynamicSubgraphs, EngineConfig, ExecutionPolicy, Model, load_mcp_tools,
+)
+
+def find_customer(email: str) -> dict:
+    """Look up a customer by email."""
+    return crm.get(email)
+
+engine = DynamicSubgraphs(EngineConfig(
+    model=Model("openai", "gpt-5.4-nano"),
+    tools=[find_customer, *load_mcp_tools("https://billing.example/mcp", only=["issue_refund"])],
+    checkpointer=MemorySaver(), recording=True,      # needed to pause and resume
+    policy=ExecutionPolicy(
+        tool_classes={"payments": frozenset({"issue_refund"})},
+        state_changing_classes=frozenset({"payments"}),
+        gate_required_classes=frozenset({"payments"}),   # a human approves first
+    ),
+))
+r = engine.run("Refund order 7 for a@b.c")
+if r.status == "paused":                             # nothing refunded yet
+    r = engine.resume(r.run_id, {"approved": True, "by": "dana"})
+    # or: engine.reject(r.run_id, "wrong order")     # ends as "rejected"
+```
+
+The planner sees each tool's docstring and arguments, and a call with wrong
+argument names is rejected before the run starts. Nothing is assumed about side
+effects: **put tools that change things in a class the policy protects**, as above.
+See [`docs/recipes.md`](./docs/recipes.md).
+
 ### Recording (opt-in)
 
 By default the engine writes **no files** — embedding it never clutters your
