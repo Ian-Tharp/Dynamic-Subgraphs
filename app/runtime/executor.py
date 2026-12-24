@@ -139,6 +139,7 @@ class GraphExecutor(Protocol):
         *,
         run_id: str,
         event: Any,
+        needs_yes: frozenset[str] = frozenset(),
     ) -> ExecutionResult: ...
 
 
@@ -307,10 +308,16 @@ class LangGraphExecutor:
         *,
         run_id: str,
         event: Any,
+        needs_yes: frozenset[str] = frozenset(),
     ) -> ExecutionResult:
+        """Continue a paused run with ``event``.
+
+        A wait node in ``needs_yes`` takes only an explicit yes or no. Any other
+        event raises and leaves the run paused.
+        """
         from langgraph.types import Command
 
-        from app.runtime.wait_for_event import RESUME_EVENT_KEY
+        from app.runtime.wait_for_event import RESUME_EVENT_KEY, is_refusal, is_yes
 
         if self._checkpointer is None:
             raise RuntimeError(
@@ -337,8 +344,16 @@ class LangGraphExecutor:
         try:
             # Checked under the claim: a resume that just finished has used it up.
             snapshot = concrete.graph.get_state(config)
-            if not _inspect_pending_interrupts(concrete.graph, config)[0]:
+            pending, payloads = _inspect_pending_interrupts(concrete.graph, config)
+            if not pending:
                 raise RuntimeError(f"run {run_id!r} has no pending pause")
+            asked = {p.get("node_id") for p in payloads if isinstance(p, dict)}
+            if asked & needs_yes and not (is_yes(event) or is_refusal(event)):
+                raise ValueError(
+                    f"run {run_id!r} is waiting for approval of a protected step, so "
+                    'answer {"approved": true} or {"approved": false}; it is still '
+                    "paused"
+                )
             paused_hash = snapshot.values.get("metadata", {}).get("plan_hash")
             if paused_hash not in (None, plan_hash(concrete.spec)):
                 raise RuntimeError(

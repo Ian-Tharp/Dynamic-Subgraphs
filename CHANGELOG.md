@@ -89,6 +89,8 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   HTTP API and MCP server.
   - Resuming with `{"approved": false}` or `false` used to continue the run. It now ends
     as `rejected`, and no later node runs.
+  - When a step the policy protects comes next, only `true` or `{"approved": true}`
+    continues. Any other answer, such as `"no"` or `{}`, leaves the run paused.
   - A run whose recorded plan was edited while it was paused won't resume.
   - Two resumes at the same time, in one process, no longer both run the next step.
   - After the wall-clock limit, no new step starts. A step already running may finish.

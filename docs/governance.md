@@ -50,6 +50,10 @@ Tools are grouped into named classes. Two rules use them:
   tool node may not reach a tool in these classes unless every path between
   them passes a gate node. Node kinds in `state_changing_node_kinds` (for
   example `emit_artifact`) are protected the same way.
+- **Only a clear yes.** When a tool in either kind of class comes next, a paused run
+  continues only with `true` or `{"approved": true}`. `false` or
+  `{"approved": false}` ends it as `rejected`. Any other event is refused and the run
+  stays paused. A wait with no such tool after it takes any event.
 - **No double runs.** A tool in either kind of class is refused if paths of
   different lengths can reach it (`protected_node_may_run_twice`), because a node
   runs once per distinct path length. Use a separate node for each route.
