@@ -24,6 +24,7 @@ from app.policy import ExecutionPolicy
 from app.recording import Recorder, RunRecord
 from app.registry import Registry, RegistryValidationError, validate_graph_spec
 from app.runtime import ExecutionResult, GraphExecutor
+from app.runtime.wait_for_event import REJECTED_ERROR_TYPE
 from app.supervisor.graph import build_supervisor_graph
 from app.supervisor.iteration import (
     IterationContext,
@@ -35,7 +36,7 @@ from app.supervisor.iteration import (
     build_replan_prompt,
 )
 from app.supervisor.planner import Planner
-from app.supervisor.responses import render_interrupt_label, render_value_summary
+from app.supervisor.responses import render_pause, render_value_summary
 from app.supervisor.state import RunStatus
 
 logger = logging.getLogger(__name__)
@@ -531,11 +532,9 @@ class Supervisor:
 
         if result.paused:
             status = RunStatus.PAUSED
-            label = render_interrupt_label(result.interrupt_payloads)
             response = (
                 f"Replay of {run_id!r} as {effective_new_run_id!r} paused "
-                f"waiting for {label}. "
-                f"Call supervisor.resume(run_id, event=...) to continue."
+                f"{render_pause(spec, result)}"
             )
         elif result.ok:
             status = RunStatus.OK
@@ -756,17 +755,19 @@ class Supervisor:
 
         if result.paused:
             status = RunStatus.PAUSED
-            label = render_interrupt_label(result.interrupt_payloads)
-            response = (
-                f"Run paused again waiting for {label}. "
-                f"Call supervisor.resume(run_id, event=...) to continue."
-            )
+            response = f"Run paused again {render_pause(spec, result)}"
         elif result.ok:
             status = RunStatus.OK
             response = (
                 f"Run resumed and completed. "
                 f"Produced {render_value_summary(result.state.get('values', {}))}."
             )
+        elif any(
+            e.get("type") == REJECTED_ERROR_TYPE
+            for e in result.state.get("errors") or []
+        ):
+            status = RunStatus.REJECTED
+            response = f"Run stopped: {result.error}. No later step ran."
         else:
             status = RunStatus.EXECUTION_FAILED
             response = f"Resumed run failed: {result.error or 'unknown error'}"

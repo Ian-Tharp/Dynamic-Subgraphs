@@ -27,6 +27,7 @@ RunStatus = Literal[
     "execution_failed",
     "record_failed",
     "resume_failed",
+    "rejected",
     "replay_failed",
     "engine_failed",
     "unknown",

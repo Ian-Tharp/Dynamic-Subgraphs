@@ -49,6 +49,7 @@ from app.governance import CostModel, ProvenanceReceipt, build_receipt, policy_h
 from app.models import GraphSpec
 from app.policy import ExecutionPolicy
 from app.recording import FileRecorder, NullRecorder
+from app.registry import DEFAULT_TOOLS
 from app.runtime import (
     CollectingArtifactSink,
     ModelRef,
@@ -508,6 +509,16 @@ class DynamicSubgraphs:
         self._max_plan_attempts = config.max_plan_attempts
         self._planner_guidance = config.planner_guidance
         self._tools = resolve_host_tools(config.tools)
+        classes = (config.policy or ExecutionPolicy()).tool_classes
+        unknown = {t for names in classes.values() for t in names} - (
+            DEFAULT_TOOLS | self._tools.keys()
+        )
+        if unknown:
+            # A misspelled name would leave the real tool unprotected.
+            raise ValueError(
+                f"policy.tool_classes names tools this engine doesn't have: "
+                f"{', '.join(sorted(unknown))}"
+            )
         # Models and recording of runs paused in this process, for `resume`.
         self._paused: dict[str, tuple[RunConfig, Recording]] = {}
 
@@ -612,9 +623,13 @@ class DynamicSubgraphs:
     def resume(self, run_id: str, event: Any) -> RunResult:
         """Continue a run that paused at a `wait_for_event` node, e.g. an approval.
 
-        `event` becomes that node's output, so later nodes can read it. The event
-        is not interpreted: resuming *is* the approval, and to refuse one you
-        don't resume. The recorded plan is checked against the current policy again.
+        `event` becomes that node's output, so later nodes can read it. `False` or
+        `{"approved": False}` refuses: the run ends as `rejected` and no later node
+        runs (see `reject`). Any other event continues the run. The recorded plan
+        is checked against the current policy again, and must not have changed.
+
+        Only one resume of a run goes ahead at a time in this process; a second one
+        gets `resume_failed`. Across processes, that is up to you.
 
         Needs `EngineConfig.checkpointer` and a recording that includes the spec
         (e.g. `Recording.replayable()`). A run paused by another process resumes
@@ -629,6 +644,10 @@ class DynamicSubgraphs:
             run_id, config, recording, lambda s: s.resume(run_id, event=event)
         )
         return run_result
+
+    def reject(self, run_id: str, reason: str = "") -> RunResult:
+        """Refuse a paused run: it ends as `rejected` and no later node runs."""
+        return self.resume(run_id, {"approved": False, "reason": reason})
 
     def _execute(
         self,

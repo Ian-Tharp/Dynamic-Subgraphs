@@ -31,7 +31,7 @@ from app.recording import Recorder
 from app.registry import Registry, RegistryValidationError, validate_graph_spec
 from app.runtime import GraphExecutor
 from app.supervisor.planner import Planner
-from app.supervisor.responses import render_interrupt_label, render_value_summary
+from app.supervisor.responses import render_pause, render_value_summary
 from app.supervisor.state import RunStatus, SupervisorState
 
 # Local aliases sourced from the canonical RunStatus vocabulary (state.py), so the
@@ -446,11 +446,8 @@ def _make_respond_node():
                 f"Run completed successfully. Produced {render_value_summary(values)}."
             )
         elif status == RunStatus.PAUSED:
-            label = render_interrupt_label(state["result"].interrupt_payloads)
-            response = (
-                f"Run paused waiting for {label}. "
-                f"Call supervisor.resume(run_id, event=...) to continue."
-            )
+            pause = render_pause(state["validated_spec"], state["result"])
+            response = f"Run paused {pause}"
         elif status in {
             _PLAN_FAILED,
             _VALIDATION_FAILED,

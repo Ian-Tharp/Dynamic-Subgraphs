@@ -424,7 +424,8 @@ engine = DynamicSubgraphs(EngineConfig(
 ))
 r = engine.run("Refund order 7 for a@b.c")
 if r.status == "paused":                             # nothing refunded yet
-    r = engine.resume(r.run_id, {"approved_by": "dana"})
+    r = engine.resume(r.run_id, {"approved": True, "by": "dana"})
+    # or: engine.reject(r.run_id, "wrong order")     # ends as "rejected"
 ```
 
 The planner sees each tool's docstring and arguments, and a call with wrong

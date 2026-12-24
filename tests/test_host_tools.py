@@ -278,7 +278,7 @@ def test_resume_without_a_recorded_plan_says_what_to_record() -> None:
     assert "spec" in str(result.errors)
 
 
-@pytest.mark.parametrize("event", [{}, None, False, "ok"])
+@pytest.mark.parametrize("event", [{}, None, 0, "ok"])
 def test_resume_accepts_any_event_and_stays_in_mock_mode(tmp_path, event) -> None:
     calls: list[int] = []
 

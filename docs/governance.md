@@ -50,6 +50,9 @@ Tools are grouped into named classes. Two rules use them:
   tool node may not reach a tool in these classes unless every path between
   them passes a gate node. Node kinds in `state_changing_node_kinds` (for
   example `emit_artifact`) are protected the same way.
+- **No double runs.** A tool in either kind of class is refused if paths of
+  different lengths can reach it (`protected_node_may_run_twice`), because a node
+  runs once per distinct path length. Use a separate node for each route.
 - **Gate-required classes** (`gate_required_classes`): a tool in these classes
   needs a gate node on every path from START.
 
