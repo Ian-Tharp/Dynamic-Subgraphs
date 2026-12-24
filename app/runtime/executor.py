@@ -356,7 +356,14 @@ class LangGraphExecutor:
             pending, payloads = _inspect_pending_interrupts(concrete.graph, config)
             if not pending:
                 raise RuntimeError(f"run {run_id!r} has no pending pause")
-            asked = {p["node_id"]: p for p in payloads if isinstance(p, dict)}
+            waits = {
+                n.id for n in concrete.spec.nodes if n.kind == NodeKind.WAIT_FOR_EVENT
+            }
+            asked = {
+                p["node_id"]: p
+                for p in payloads
+                if isinstance(p, dict) and p.get("node_id") in waits
+            }
             _check_answer(
                 concrete.spec,
                 run_id,
@@ -366,14 +373,15 @@ class LangGraphExecutor:
                 needs_yes=needs_yes or {},
                 waited_s=_seconds_since(snapshot.created_at),
             )
-            answer: dict[str, Any] = {RESUME_EVENT_KEY: event}
+            # A host's own runner that calls interrupt() gets the event as it is.
+            answer: Any = {RESUME_EVENT_KEY: event} if asked else event
             if len(asked) > 1:
                 # Several are open: LangGraph wants the answer under each one's id.
                 # A no ends the run, so it answers all of them.
                 answer = {
                     i.id: answer
                     for i in snapshot.interrupts
-                    if is_refusal(event) or i.value["node_id"] == step
+                    if is_refusal(event) or i.value == asked.get(step or "")
                 }
             paused_hash = snapshot.values.get("metadata", {}).get("plan_hash")
             if paused_hash not in (None, plan_hash(concrete.spec)):

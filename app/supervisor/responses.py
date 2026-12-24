@@ -72,7 +72,9 @@ def render_pause(spec: GraphSpec, result: ExecutionResult) -> str:
     ]
     then = f"Continuing can run: {'; '.join(actions)}. " if actions else ""
     open_steps = [
-        repr(p["node_id"]) for p in result.interrupt_payloads if isinstance(p, dict)
+        repr(p["node_id"])
+        for p in result.interrupt_payloads
+        if isinstance(p, dict) and p.get("node_id") in waits
     ]
     if len(waits) > 1 and open_steps:
         then += f"Name the step you answer: step={' or '.join(open_steps)}. "
