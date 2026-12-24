@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import interrupt
 
 from app.compiler import GraphCompilationError
 from app.models import GraphSpec, NodeKind, NodeSpec
@@ -333,3 +334,35 @@ def test_recorder_load_missing_run_raises_filenotfound(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError):
         recorder.load_validated_spec("no-such-run")
+
+
+@pytest.mark.parametrize("question", ["which one?", {"ask": "which one?"}])
+def test_a_custom_runner_that_interrupts_gets_the_plain_event(question) -> None:
+    def ask(state, params):
+        return {"result": interrupt(question)}
+
+    spec = GraphSpec.model_validate(
+        {
+            "graph_id": "g",
+            "goal": "g",
+            "nodes": [
+                {
+                    "id": "a",
+                    "kind": "tool_call",
+                    "outputs": ["a"],
+                    "params": {"tool_name": "echo"},
+                }
+            ],
+            "edges": [{"from": "START", "to": "a"}, {"from": "a", "to": "END"}],
+        }
+    )
+    executor = LangGraphExecutor(
+        runners={NodeKind.TOOL_CALL: ask}, checkpointer=MemorySaver()
+    )
+    compiled = executor.compile(spec)
+    assert executor.execute(compiled, run_id="r").paused
+
+    resumed = executor.resume(compiled, run_id="r", event={"pick": 2})
+
+    assert resumed.ok, resumed.error
+    assert {"pick": 2} in resumed.state["values"].values()
