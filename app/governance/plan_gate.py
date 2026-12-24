@@ -491,6 +491,30 @@ def _gate_capabilities(
     return GateDecision("capabilities", not out, tuple(out))
 
 
+def _protected_nodes(spec: GraphSpec, policy: ExecutionPolicy) -> set[str]:
+    """Nodes that change state, or that the policy says need a gate."""
+    tools = policy.tools_in_classes(
+        policy.state_changing_classes | policy.gate_required_classes
+    )
+    return {
+        n.id
+        for n in spec.nodes
+        if (
+            n.kind in policy.state_changing_node_kinds
+            and n.kind not in policy.gate_node_kinds
+        )
+        or any(t in tools for t in node_tools(n))
+    }
+
+
+def waits_needing_a_yes(spec: GraphSpec, policy: ExecutionPolicy) -> frozenset[str]:
+    """Waits that a protected node can follow without another wait in between."""
+    waits = {n.id for n in spec.nodes if n.kind == NodeKind.WAIT_FOR_EVENT}
+    adj = _adjacency(spec, {n.id for n in spec.nodes})
+    protected = _protected_nodes(spec, policy)
+    return frozenset(w for w in waits if protected & _reachable(adj, w, blocked=waits))
+
+
 def _gate_data_flow(spec: GraphSpec, policy: ExecutionPolicy) -> GateDecision:
     out: list[PolicyViolation] = []
     node_ids = {n.id for n in spec.nodes}
@@ -539,10 +563,8 @@ def _gate_data_flow(spec: GraphSpec, policy: ExecutionPolicy) -> GateDecision:
                     field="edges",
                 )
             )
-    once = {n.id for n in sinks} | {
-        n.id for n in spec.nodes if any(t in gated_tools for t in node_tools(n))
-    }
-    for nid in sorted(once & _may_run_twice(spec) if once else ()):
+    protected = _protected_nodes(spec, policy)
+    for nid in sorted(protected & _may_run_twice(spec) if protected else ()):
         out.append(
             PolicyViolation(
                 "data_flow",

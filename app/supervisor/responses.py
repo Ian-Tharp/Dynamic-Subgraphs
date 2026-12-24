@@ -73,7 +73,8 @@ def render_pause(spec: GraphSpec, result: ExecutionResult) -> str:
     then = f"Continuing can run: {'; '.join(actions)}. " if actions else ""
     return (
         f"waiting for {render_interrupt_label(result.interrupt_payloads)}. {then}"
-        'Resume it with an event to continue, or with {"approved": false} to stop it.'
+        'Resume it with {"approved": true}, or the event it waits for, to continue. '
+        'Resume it with {"approved": false} to stop it.'
     )
 
 

@@ -48,6 +48,13 @@ RESUME_EVENT_KEY = "__resume_event__"
 REJECTED_ERROR_TYPE = "ApprovalRejected"
 
 
+def is_yes(event: Any) -> bool:
+    """Whether a resume event is an explicit yes, not just some other answer."""
+    if isinstance(event, dict):
+        event = event.get("approved")
+    return event is True
+
+
 def is_refusal(event: Any) -> bool:
     """Whether a resume event says no: ``False`` or ``{"approved": False, ...}``."""
     if isinstance(event, dict):

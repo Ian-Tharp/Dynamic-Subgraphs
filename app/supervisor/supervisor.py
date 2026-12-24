@@ -19,6 +19,7 @@ from app.governance import (
     policy_decision_events,
     policy_hash,
 )
+from app.governance.plan_gate import waits_needing_a_yes
 from app.models import GraphSpec
 from app.policy import ExecutionPolicy
 from app.recording import Recorder, RunRecord
@@ -713,7 +714,13 @@ class Supervisor:
             )
 
         try:
-            result = self._executor.resume(compiled, run_id=run_id, event=event)
+            # Passed only when it matters, so an executor that can't check it fails
+            # instead of ignoring it, and others keep working.
+            needs_yes = waits_needing_a_yes(spec, self._policy)
+            extra = {"needs_yes": needs_yes} if needs_yes else {}
+            result = self._executor.resume(
+                compiled, run_id=run_id, event=event, **extra
+            )
             # The gate's decisions live on the trace, not in checkpointed state,
             # so the resumed trace lacks them: prepend them again, exactly as
             # run()/replay() do, so trace.jsonl backs the receipt.

@@ -625,8 +625,10 @@ class DynamicSubgraphs:
 
         `event` becomes that node's output, so later nodes can read it. `False` or
         `{"approved": False}` refuses: the run ends as `rejected` and no later node
-        runs (see `reject`). Any other event continues the run. The recorded plan
-        is checked against the current policy again, and must not have changed.
+        runs (see `reject`). If a step the policy protects comes next, only `True` or
+        `{"approved": True}` continues; any other event gets `resume_failed` and the
+        run stays paused. The recorded plan is checked against the current policy
+        again, and must not have changed.
 
         Only one resume of a run goes ahead at a time in this process; a second one
         gets `resume_failed`. Across processes, that is up to you.

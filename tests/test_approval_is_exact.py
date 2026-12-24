@@ -86,6 +86,42 @@ def test_a_refusal_runs_nothing_and_is_final(tmp_path, event) -> None:
     assert till.paid == []
 
 
+@pytest.mark.parametrize(
+    "event",
+    ["no", "yes", None, {}, 1, {"approved": "true"}, {"decision": "rejected"}],
+)
+def test_only_a_clear_yes_runs_a_protected_step(tmp_path, event) -> None:
+    till = Till()
+    engine = _shop(till, tmp_path)
+    run_id = engine.run("p", fixed_spec=GATED).run_id
+
+    unclear = engine.resume(run_id, event)
+
+    assert (unclear.status, till.paid) == ("resume_failed", [])
+    assert "still paused" in unclear.response
+    assert engine.resume(run_id, {"approved": True, "by": "dana"}).ok
+    assert till.paid == ["7"]
+
+
+def test_a_wait_before_nothing_protected_takes_any_event(tmp_path) -> None:
+    hook = {**WAIT, "id": "hook", "outputs": ["hook"]}
+    spec = _spec(
+        ("START", "hook"),
+        ("hook", "ok"),
+        ("ok", "refund"),
+        ("refund", "END"),
+        nodes=(hook, WAIT, REFUND),
+    )
+    till = Till()
+    engine = _shop(till, tmp_path)
+    run_id = engine.run("p", fixed_spec=spec).run_id
+
+    assert engine.resume(run_id, "webhook data").status == "paused"
+    assert engine.resume(run_id, "webhook data").status == "resume_failed"
+    assert engine.resume(run_id, True).ok
+    assert till.paid == ["7"]
+
+
 def test_the_pause_says_what_a_yes_would_run(tmp_path) -> None:
     later_gate = {**WAIT, "id": "ok2", "outputs": ["ok2"]}
     later = _call("again", "issue_refund", args={"order": "8"})
