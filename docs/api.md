@@ -196,6 +196,7 @@ curl -N http://localhost:8000/runs/demo-001/trace/stream
 curl -X POST http://localhost:8000/runs/demo-001/resume \
   -H "Content-Type: application/json" \
   -d '{"event": {"approved": true}}'
+# {"approved": false} refuses instead: the run ends as "rejected" and nothing else runs
 
 # Replay a recorded spec under a new id
 curl -X POST http://localhost:8000/runs/demo-001/replay \

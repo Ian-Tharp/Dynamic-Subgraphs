@@ -188,7 +188,7 @@ def build_server(service: GovernedRunService) -> MCPServer:
         shown = _clip(json.dumps(event, default=str), service.settings.max_value_chars)
         return Elicit(
             f"An agent wants to resume the paused run {run_id!r} with this event: "
-            f"{shown}",
+            f"{shown}\n\n{service.pauses.get(run_id, '')}".rstrip(),
             ResumeApproval,
         )
 

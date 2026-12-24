@@ -15,7 +15,7 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   mock runs echo them instead of calling them.
 - **MCP servers as tools: `load_mcp_tools(server, only=[...])`** (needs the `mcp`
   extra) loads a server's tools for `EngineConfig(tools=...)`.
-- **`DynamicSubgraphs.resume(run_id, event)`.** The SDK could pause a run for approval
+- **`DynamicSubgraphs.resume(run_id, event)` and `reject(run_id, reason)`.** The SDK could pause a run for approval
   but not continue it; only the HTTP API and MCP server could.
 - **`tool_call` can use earlier results.** The new `args_from` param maps an argument
   to a run-state key. Before, a plan could only pass values fixed at planning time.
@@ -79,6 +79,17 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 - `docs/governance.md`.
 
 ### Fixed
+- **An approval now covers exactly what was paused, once.** These also apply to the
+  HTTP API and MCP server.
+  - Resuming with `{"approved": false}` or `false` used to continue the run. It now ends
+    as `rejected`, and no later node runs.
+  - A run whose recorded plan was edited while it was paused won't resume.
+  - Two resumes at the same time, in one process, no longer both run the next step.
+  - After the wall-clock limit, no new step starts. A step already running may finish.
+  - The policy gate refuses a protected tool that paths of different lengths can reach,
+    because it could run twice (`protected_node_may_run_twice`).
+  - A tool name in `tool_classes` that the SDK engine doesn't have raises `ValueError`.
+    A typo used to leave the real tool unprotected.
 - **Resuming with an empty event no longer leaves the run paused.** `{}` and `None`
   were dropped before they reached the waiting node.
 - **Receipts now cover the answer.** `verify_receipt` compared only the status in

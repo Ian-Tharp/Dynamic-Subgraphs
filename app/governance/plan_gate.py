@@ -312,6 +312,38 @@ def _steps(spec: GraphSpec, node_ids: set[str]) -> dict[str, tuple[int, int]]:
     return steps
 
 
+def _may_run_twice(spec: GraphSpec) -> set[str]:
+    """Nodes that can run more than once in one run.
+
+    A node with several incoming edges runs once per distinct path length. Paths
+    are compared by their plain step count plus the parallel_maps on them, whose
+    length is only known at runtime. Two routes of a branch count as well, though
+    only one of them is taken: a safe refusal, not an exact answer.
+    """
+    kinds = {n.id: n.kind for n in spec.nodes}
+    preds: dict[str, list[str]] = {}
+    for edge in spec.edges:
+        preds.setdefault(edge.to, []).append(edge.from_)
+    lengths: dict[str, tuple[int, tuple[str, ...]] | None] = {
+        SPECIAL_NODE_START: (0, ())
+    }
+
+    def length(nid: str) -> tuple[int, tuple[str, ...]] | None:
+        """The one path length from START, or None if there are several."""
+        if nid not in lengths:
+            before = {length(p) for p in preds.get(nid, ())}
+            lengths[nid] = None
+            if len(before) == 1 and (only := before.pop()) is not None:
+                steps, maps = only
+                if kinds.get(nid) == NodeKind.PARALLEL_MAP:
+                    lengths[nid] = (steps, tuple(sorted((*maps, nid))))
+                else:
+                    lengths[nid] = (steps + 1, maps)
+        return lengths[nid]
+
+    return {n.id for n in spec.nodes if preds.get(n.id) and length(n.id) is None}
+
+
 def _with_state_reads(
     spec: GraphSpec, adj: dict[str, list[str]], gates: set[str]
 ) -> dict[str, list[str]]:
@@ -507,6 +539,21 @@ def _gate_data_flow(spec: GraphSpec, policy: ExecutionPolicy) -> GateDecision:
                     field="edges",
                 )
             )
+    once = {n.id for n in sinks} | {
+        n.id for n in spec.nodes if any(t in gated_tools for t in node_tools(n))
+    }
+    for nid in sorted(once & _may_run_twice(spec) if once else ()):
+        out.append(
+            PolicyViolation(
+                "data_flow",
+                "protected_node_may_run_twice",
+                f"node '{nid}' can be reached by paths of different lengths, so it "
+                "could run more than once; give it one incoming path, or use a "
+                "separate node for each route",
+                node_id=nid,
+                field="edges",
+            )
+        )
     return GateDecision(
         "data_flow",
         not out,

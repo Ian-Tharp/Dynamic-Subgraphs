@@ -277,12 +277,14 @@ def resume_run(
         # terminal PAUSED result, and without this update GET /runs/{id} would
         # keep reporting "paused" forever after a successful resume — driving
         # pollers to re-post the event.
-        if job is not None and result.status in {"ok", "paused"}:
-            job.complete(
-                result=result,
-                state=JobState.OK if result.status == "ok" else JobState.PAUSED,
-            )
-    status_code = 200 if result.status in {"ok", "paused"} else 409
+        done = {
+            "ok": JobState.OK,
+            "paused": JobState.PAUSED,
+            "rejected": JobState.FAILED,
+        }
+        if job is not None and result.status in done:
+            job.complete(result=result, state=done[result.status])
+    status_code = 200 if result.status in done else 409
     return JSONResponse(status_code=status_code, content=run_result_payload(result))
 
 
