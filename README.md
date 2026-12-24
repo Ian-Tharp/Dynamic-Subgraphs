@@ -11,8 +11,8 @@
    can only use the step types and tools you allow.
 2. **Approve.** Take a run that worked, edit it, and put your name on it. The
    approval covers that exact version; any edit cancels it.
-3. **Repeat.** From then on the engine picks from approved workflows and refuses
-   anything else. Every run stays inside your budget and tool rules, can stop for a
+3. **Repeat.** From then on the engine only runs approved workflows, and refuses a
+   request that doesn't match one. Every run stays inside your budget and tool rules, can stop for a
    person before a risky step, and returns a receipt you can check its files against.
 
 ```python
@@ -21,7 +21,8 @@ result = engine.run("Summarize the March incident report")          # 1. draft
 
 ```bash
 # 2. approve (needs recording=True on the engine)
-python -m dynamic_subgraphs promote runs/<run_id> --catalog catalog.json --id summary
+python -m dynamic_subgraphs promote runs/<run_id> --catalog catalog.json --id summary \
+    --keyword summarize
 # edit catalog.json: put {prompt} where each new request belongs
 python -m dynamic_subgraphs approve summary --catalog catalog.json --by "Dana Lee"
 ```
@@ -282,8 +283,8 @@ engine = DynamicSubgraphs(EngineConfig(model=Model.lmstudio("google/gemma-3-27b"
 engine = DynamicSubgraphs(EngineConfig(model=Model.ollama("llama3.1")))
 
 result = engine.run("Compare two sources on X and recommend one.")
-result.response      # synthesized answer text
-result.values        # {output_key: value, ...}
+result.response      # one line on how the run went, or what it waits for
+result.values        # the answer: {output_key: value, ...}
 result.plan          # the generated GraphSpec
 result.artifacts     # {filename: Path} (populated only when recording is on)
 result.usage         # exact TokenUsage: input/output/total + per-model breakdown

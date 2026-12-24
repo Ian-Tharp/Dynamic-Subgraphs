@@ -184,9 +184,59 @@ def test_catalog_is_part_of_the_policy_hash(catalog, summarize) -> None:
 # ---------- governed routing: the planner selects, never synthesizes ----------
 
 
-def test_keyword_selector_picks_best_overlap_and_falls_back_to_first(catalog) -> None:
+def test_keyword_selector_picks_best_overlap(catalog) -> None:
     assert keyword_selector("please search and find X", catalog.entries) == "research"
-    assert keyword_selector("hello", catalog.entries) == "summarize"
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("prompt", ["what is the weather", "summarize the search"])
+def test_an_unclear_request_is_refused_whatever_the_order(
+    catalog, prompt, flip
+) -> None:
+    entries = catalog.entries[::-1] if flip else catalog.entries
+    policy = ExecutionPolicy(approved_catalog=SubgraphCatalog(entries=entries))
+    engine = DynamicSubgraphs(EngineConfig(planner="mock", policy=policy))
+
+    assert engine.run(prompt).status == "plan_failed"
+
+
+def test_a_fallback_has_to_be_chosen_by_name(catalog) -> None:
+    chosen = SubgraphCatalog(entries=catalog.entries, fallback="research")
+
+    assert chosen.select("what is the weather").entry_id == "research"
+    with pytest.raises(CatalogSelectionError, match="nope"):
+        SubgraphCatalog(entries=catalog.entries, fallback="nope")
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "where"),
+    [
+        ("tool_call", {"tool_name": "{prompt}"}, "n.tool_name"),
+        ("tool_call", {"tool_name": "echo", "args": {"{prompt}": 1}}, "n.args"),
+        ("llm_call", {"instruction": "x", "model": "{prompt}"}, "n.model"),
+        (
+            "parallel_map",
+            {
+                "over": "k",
+                "child_kind": "tool_call",
+                "child_params": {"tool_name": "{prompt}"},
+            },
+            "n.child_params.tool_name",
+        ),
+    ],
+)
+def test_the_request_cannot_choose_a_tool_or_model(kind, params, where) -> None:
+    spec = GraphSpec.model_validate(
+        {
+            "graph_id": "g",
+            "goal": "g",
+            "nodes": [{"id": "n", "kind": kind, "outputs": ["o"], "params": params}],
+            "edges": [{"from": "START", "to": "n"}, {"from": "n", "to": "END"}],
+        }
+    )
+
+    with pytest.raises(ValueError, match=where):
+        SubgraphCatalog.from_specs([spec])
 
 
 def test_catalog_planner_returns_a_filled_entry(catalog) -> None:

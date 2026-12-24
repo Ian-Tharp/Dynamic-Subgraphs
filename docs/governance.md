@@ -188,7 +188,9 @@ execution to a closed set of reviewed GraphSpecs. In this mode:
 - the `catalog` gate refuses any plan that isn't a filled entry. This includes
   a `fixed_spec`, a replayed spec, and a child plan.
 
-Entries are templates. Any string in a node's params may contain `{prompt}`.
+Entries are templates. The free-text params (`instruction`, `task`, `sub_goal` and
+the values in `args`) may contain `{prompt}`. Anywhere else it raises, so a request
+can't choose the tool or the model.
 Matching treats `{prompt}` as a wildcard that must have the **same** value
 everywhere it appears, so a plan matches only if it is the template filled with
 one prompt. `budget` (the host clamps it anyway), `goal`, `rationale` and
@@ -204,14 +206,19 @@ catalog = SubgraphCatalog(
         CatalogEntry("summarize", summarize_spec, "Summarize a document", ("summarize",)),
         CatalogEntry("claims_triage", triage_spec, "Triage a claim", ("claim", "triage")),
     ),
-    # Optional. The default is a token-free keyword selector (first entry on no hit).
+    # Optional. The default is a token-free keyword selector.
     # selector=build_llm_catalog_selector(chat_model),
+    # Optional. Runs when no entry, or more than one, matches. The default is to refuse.
+    # fallback="summarize",
 )
 engine = DynamicSubgraphs(EngineConfig(policy=ExecutionPolicy(approved_catalog=catalog), ...))
 ```
 
 `build_llm_catalog_selector(chat_model)` lets a model choose. It can only
 answer with a catalog id; any other answer fails the run as `plan_failed`.
+
+A request that matches no entry, or several equally well, also ends as
+`plan_failed`. Nothing runs. The order of the entries never matters.
 
 ### From a good run to an approved workflow
 
@@ -236,16 +243,18 @@ ExecutionPolicy(approved_catalog=load_catalog_file("catalog.json"))
   `{prompt}`. Planners often rephrase the prompt, so look for names, ids and
   dates left over from the first run. They stay in the file, and the workflow would
   use them every time. `promote` and `approve` warn if there is no `{prompt}` at all.
-- **`approve`** checks the plan and stores who approved it, when, and a hash of the
-  id, description, keywords and plan.
+- **`approve`** checks the plan, then shows its steps in order and which tools run
+  without waiting for approval. If you confirm, it stores who approved it, when, and
+  a hash of the id, description, keywords and plan. `--yes` skips the question.
 - **`load_catalog_file`** loads approved entries only. If one was edited after its
-  approval, loading raises until someone approves it again.
+  approval, loading raises until someone approves it again. A running engine keeps the
+  catalog it loaded, so restart it after you withdraw an approval.
 
 An approval is a record, not a signature. Anyone who can write the file can approve
 an entry under any name, so keep it in version control and require review for changes.
 
-With the default selector, a prompt that matches no keyword runs the **first** entry.
-Put a harmless one first, or pass `selector=`.
+The default selector only looks for keywords, so "don't refund order 7" still picks
+a workflow with the keyword `refund`. Put an approval step before anything risky.
 
 ## 4. Provenance receipt
 

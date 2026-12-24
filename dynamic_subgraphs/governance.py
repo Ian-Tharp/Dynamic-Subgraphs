@@ -46,6 +46,7 @@ from app.governance import (
     plan_hash,
     policy_hash,
     promote_run,
+    read_entry,
     verify_receipt,
 )
 
@@ -83,5 +84,6 @@ __all__ = [
     "plan_hash",
     "policy_hash",
     "promote_run",
+    "read_entry",
     "verify_receipt",
 ]

@@ -15,7 +15,7 @@ models used for its subsequent node calls.
 
     engine = DynamicSubgraphs(EngineConfig(model=Model("openai", "gpt-5.4-nano")))
     result = engine.run("Compare two sources on X and recommend one.")
-    print(result.response)      # synthesized answer
+    print(result.values)        # the answer, by output key
     print(result.values)        # {output_key: value}
     print(result.plan.graph_id) # the GraphSpec that was generated
     print(result.artifacts)     # {filename: Path} under runs/<run_id>/

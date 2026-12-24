@@ -19,8 +19,9 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   mock runs echo them instead of calling them.
 - **MCP servers as tools: `load_mcp_tools(server, only=[...])`** (needs the `mcp`
   extra) loads a server's tools for `EngineConfig(tools=...)`.
-- **`DynamicSubgraphs.resume(run_id, event)` and `reject(run_id, reason)`.** The SDK could pause a run for approval
-  but not continue it; only the HTTP API and MCP server could.
+- **`DynamicSubgraphs.resume(run_id, event)` and `reject(run_id, reason)`.** The SDK
+  could pause a run for approval but not continue it; only the HTTP API and MCP server
+  could.
 - **`tool_call` can use earlier results.** The new `args_from` param maps an argument
   to a run-state key. Before, a plan could only pass values fixed at planning time.
   Each key must be in the node's `inputs`, so the data-flow gate sees the read.
@@ -63,7 +64,8 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   which selects an entry and never writes a new plan. The selector is a
   token-free keyword selector by default, or `build_llm_catalog_selector`. The
   gate refuses any plan that does not match an entry, including fixed specs,
-  replays and child plans.
+  replays and child plans. A request that matches no entry, or several equally well,
+  is refused unless you name a `fallback` entry.
 - **Provenance receipts.** Every `Supervisor.run`/`replay`/`resume` and SDK `run()` —
   including refused, failed and `engine_failed` runs — returns a sealed
   `ProvenanceReceipt` (`RunResult.receipt`, `SupervisorResult.receipt`). It

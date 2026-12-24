@@ -327,7 +327,8 @@ def test_args_from_counts_as_a_read_for_the_data_flow_gate() -> None:
 
 def test_catalog_entries_can_use_host_tools() -> None:
     catalog = SubgraphCatalog.from_specs(
-        {"lookup": _chain(_call("a", "find_customer", args={"email": "{prompt}"}))}
+        {"lookup": _chain(_call("a", "find_customer", args={"email": "{prompt}"}))},
+        fallback="lookup",
     )
     result = _engine(
         find_customer, policy=ExecutionPolicy(approved_catalog=catalog)

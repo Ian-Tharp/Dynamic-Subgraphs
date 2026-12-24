@@ -26,6 +26,7 @@ from app.governance.catalog_file import (
     approve_entry,
     load_catalog_file,
     promote_run,
+    read_entry,
 )
 from app.governance.cost import (
     CallEstimate,
@@ -95,6 +96,7 @@ __all__ = [
     "policy_decision_events",
     "policy_hash",
     "promote_run",
+    "read_entry",
     "sha256_hex",
     "trace_digest",
     "verify_receipt",

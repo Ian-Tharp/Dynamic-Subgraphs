@@ -6,8 +6,9 @@ GraphSpecs. The planner no longer writes a plan; it *selects* one entry
 entry. This mirrors the benchmark's finding that a fixed router over reviewed
 subgraphs beats free planning, and gives auditors a closed list of shapes.
 
-Entries are templates: any string in a node's params may contain the literal
-``{prompt}`` placeholder, filled with the run's prompt (``fill_spec``). Matching
+Entries are templates: a node's free-text params (``PROMPT_FIELDS``) may contain the
+literal ``{prompt}`` placeholder, filled with the run's prompt (``fill_spec``). It is
+not allowed anywhere else, so a request can't choose a tool or a model. Matching
 a candidate plan against a template treats ``{prompt}`` as a wildcard that must
 take the **same** value everywhere it appears, so a plan matches iff it is the
 template filled with some prompt. ``budget``, ``goal``, ``rationale`` and
@@ -34,6 +35,8 @@ from app.models.graph_spec import GraphSpec
 from app.registry.registry import Registry
 
 PROMPT_PLACEHOLDER = "{prompt}"
+# Params that may hold request text, on a node or in a parallel_map's child_params.
+PROMPT_FIELDS = frozenset({"instruction", "task", "sub_goal", "args"})
 
 
 class CatalogSelectionError(DynamicSubgraphsError, ValueError):
@@ -60,6 +63,23 @@ def fill_spec(spec: GraphSpec, prompt: str) -> GraphSpec:
     for node in copy.nodes:
         node.params = _fill_value(node.params, prompt)
     return copy
+
+
+def _misplaced_placeholders(spec: GraphSpec) -> list[str]:
+    """``node.param`` for each ``{prompt}`` outside the free-text params."""
+    found: list[str] = []
+    for node in spec.nodes:
+        fields = dict(node.params)
+        child = fields.pop("child_params", None)
+        if isinstance(child, dict):
+            fields.update({f"child_params.{k}": v for k, v in child.items()})
+        for name, value in fields.items():
+            if name.removeprefix("child_params.") in PROMPT_FIELDS:
+                # Free text, except that an argument's name is structure too.
+                value = list(value) if isinstance(value, dict) else ""
+            if PROMPT_PLACEHOLDER in str(value):
+                found.append(f"{node.id}.{name}")
+    return found
 
 
 @dataclass(frozen=True)
@@ -141,19 +161,28 @@ Selector = Callable[[str, Sequence[CatalogEntry]], str]
 def keyword_selector(prompt: str, entries: Sequence[CatalogEntry]) -> str:
     """Token-free default: the entry whose keywords appear most in the prompt.
 
-    Ties go to catalog order; with no keyword hit the first entry wins (put the
-    safest general-purpose entry first).
+    Raises if no keyword appears, or if two entries tie. Guessing could run a
+    workflow nobody asked for, and the order of the entries isn't approved.
     """
-    if not entries:
-        raise CatalogSelectionError("catalog is empty")
     text = prompt.lower()
-    best = entries[0]
-    best_score = 0
-    for entry in entries:
-        score = sum(1 for kw in entry.keywords if kw.lower() in text)
-        if score > best_score:
-            best, best_score = entry, score
-    return best.entry_id
+    scores = {
+        e.entry_id: sum(kw.strip().lower() in text for kw in e.keywords if kw.strip())
+        for e in entries
+    }
+    top = max(scores.values(), default=0)
+    best = [entry_id for entry_id, score in scores.items() if score == top]
+    if top == 0:
+        raise CatalogSelectionError(
+            "no approved workflow matches this request; the keywords are: "
+            + "; ".join(
+                f"{e.entry_id}: {', '.join(e.keywords) or '(none)'}" for e in entries
+            )
+        )
+    if len(best) > 1:
+        raise CatalogSelectionError(
+            f"the request matches several approved workflows: {', '.join(best)}"
+        )
+    return best[0]
 
 
 @dataclass(frozen=True)
@@ -166,12 +195,14 @@ class SubgraphCatalog:
 
     ``selector`` picks an entry for a prompt; it defaults to
     ``keyword_selector`` (token-free). Use ``build_llm_catalog_selector`` for a
-    model-backed choice that is still constrained to catalog ids.
+    model-backed choice that is still constrained to catalog ids. A request the
+    selector can't place is refused, unless ``fallback`` names an entry for it.
     """
 
     entries: tuple[CatalogEntry, ...]
     selector: Selector | None = field(default=None, compare=False)
     registry: Registry | None = field(default=None, compare=False)
+    fallback: str | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         ids = [e.entry_id for e in self.entries]
@@ -184,6 +215,15 @@ class SubgraphCatalog:
         object.__setattr__(
             self, "_by_id", MappingProxyType({e.entry_id: e for e in self.entries})
         )
+        for entry in self.entries:
+            if misplaced := _misplaced_placeholders(entry.spec):
+                raise ValueError(
+                    f"entry {entry.entry_id!r} has {PROMPT_PLACEHOLDER} in "
+                    f"{', '.join(misplaced)}; request text may only fill "
+                    f"{', '.join(sorted(PROMPT_FIELDS))}"
+                )
+        if self.fallback is not None:
+            self.get(self.fallback)
 
     def __hash__(self) -> int:
         return hash(tuple((e.entry_id, e.spec_hash) for e in self.entries))
@@ -194,8 +234,12 @@ class SubgraphCatalog:
         specs: Mapping[str, GraphSpec] | Iterable[GraphSpec],
         *,
         selector: Selector | None = None,
+        fallback: str | None = None,
     ) -> SubgraphCatalog:
-        """Build from ``{entry_id: spec}`` or specs keyed by their ``graph_id``."""
+        """Build from ``{entry_id: spec}`` or specs keyed by their ``graph_id``.
+
+        The entries have no keywords, so pass a ``selector`` or a ``fallback``.
+        """
         if isinstance(specs, Mapping):
             pairs = list(specs.items())
         else:
@@ -203,6 +247,7 @@ class SubgraphCatalog:
         return cls(
             entries=tuple(CatalogEntry(entry_id=k, spec=v) for k, v in pairs),
             selector=selector,
+            fallback=fallback,
         )
 
     @property
@@ -238,8 +283,12 @@ class SubgraphCatalog:
         }
 
     def select(self, prompt: str) -> CatalogEntry:
-        chosen = (self.selector or keyword_selector)(prompt, self.entries)
-        return self.get(chosen)
+        try:
+            return self.get((self.selector or keyword_selector)(prompt, self.entries))
+        except CatalogSelectionError:
+            if self.fallback is None:
+                raise
+            return self.get(self.fallback)
 
 
 class CatalogPlanner:
@@ -281,7 +330,8 @@ def build_llm_catalog_selector(chat_model: Any) -> Selector:
         )
         message = (
             "Choose the single best pre-approved workflow for the task. "
-            "Reply with the workflow id only.\n\n"
+            "Reply with the workflow id only, or with 'none' if none of them fits."
+            "\n\n"
             f"Workflows:\n{menu}\n\nTask:\n{prompt}"
         )
         reply = chat_model.invoke(message)

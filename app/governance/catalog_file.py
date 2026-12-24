@@ -23,6 +23,7 @@ from app.errors import DynamicSubgraphsError
 from app.governance.catalog import (
     PROMPT_PLACEHOLDER,
     CatalogEntry,
+    CatalogSelectionError,
     Selector,
     SubgraphCatalog,
 )
@@ -85,18 +86,43 @@ class _CatalogFile(BaseModel):
         return next((e for e in self.entries if e.entry_id == entry_id), None)
 
 
+def _ignored(raw: Any, parsed: Any, where: str = "") -> list[str]:
+    """Fields in the file that parsing dropped, such as a misspelled ``bugdet``."""
+    if isinstance(raw, dict) and isinstance(parsed, dict):
+        return [
+            path
+            for key, value in raw.items()
+            for path in (
+                _ignored(value, parsed[key], f"{where}.{key}")
+                if key in parsed
+                else [f"{where}.{key}".lstrip(".")]
+            )
+        ]
+    if isinstance(raw, list) and isinstance(parsed, list):
+        return [
+            path
+            for i, (r, p) in enumerate(zip(raw, parsed, strict=False))
+            for path in _ignored(r, p, f"{where}[{i}]")
+        ]
+    return []
+
+
 def _read(path: Path) -> _CatalogFile:
     try:
-        data = _CatalogFile.model_validate_json(path.read_text(encoding="utf-8"))
-    except ValidationError as exc:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        data = _CatalogFile.model_validate(raw)
+    except (ValidationError, json.JSONDecodeError) as exc:
         raise CatalogFileError(f"{path} is not a valid catalog file: {exc}") from exc
     if data.version != 1:
         raise CatalogFileError(f"{path} has unsupported version {data.version}")
+    if ignored := _ignored(raw, data.model_dump(mode="json", by_alias=True)):
+        raise CatalogFileError(f"{path} has unknown fields: {', '.join(ignored)}")
     return data
 
 
 def _write(path: Path, data: _CatalogFile) -> None:
-    text = json.dumps(data.model_dump(mode="json", by_alias=True), indent=2)
+    dumped = data.model_dump(mode="json", by_alias=True)
+    text = json.dumps(dumped, indent=2, ensure_ascii=False)
     path.write_text(text + "\n", encoding="utf-8")
 
 
@@ -128,10 +154,9 @@ def promote_run(
     run_dir, catalog_path = Path(run_dir), Path(catalog_path)
     try:
         raw = json.loads((run_dir / RECEIPT_FILENAME).read_text(encoding="utf-8"))
-        spec_text = (run_dir / "spec.json").read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise CatalogFileError(
-            f"{run_dir} has no {Path(exc.filename).name}; record the run with "
+            f"{run_dir} has no {RECEIPT_FILENAME}; record the run with "
             "recording=True to promote it"
         ) from exc
     receipt = ProvenanceReceipt.model_validate(raw)
@@ -145,7 +170,9 @@ def promote_run(
             f"the run doesn't match its receipt: {'; '.join(check.problems)}"
         )
 
-    spec = GraphSpec.model_validate_json(spec_text)
+    spec = GraphSpec.model_validate_json(
+        (run_dir / "spec.json").read_text(encoding="utf-8")
+    )
     prompt_file = run_dir / "prompt.md"
     prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.exists() else ""
     if len(prompt.strip()) >= _MIN_PROMPT_CHARS:
@@ -167,19 +194,46 @@ def promote_run(
     return entry
 
 
-def approve_entry(catalog_path: Path | str, entry_id: str, *, by: str) -> FileEntry:
-    """Record that ``by`` approved an entry exactly as it is in the file now."""
-    catalog_path = Path(catalog_path)
-    if not by.strip():
-        raise CatalogFileError("an approval needs the approver's name")
-    data = _read(catalog_path)
+def _find_valid(data: _CatalogFile, path: Path, entry_id: str) -> FileEntry:
     entry = data.find(entry_id)
     if entry is None:
-        raise CatalogFileError(f"{catalog_path} has no entry {entry_id!r}")
+        raise CatalogFileError(f"{path} has no entry {entry_id!r}")
     # Catch a broken edit now, not at the first run. The host's own tools aren't
     # known here; the engine checks those.
     tools = {tool for node in entry.spec.nodes for tool in node_tools(node)}
     validate_graph_spec(entry.spec, Registry(tools=DEFAULT_TOOLS | tools))
+    try:
+        SubgraphCatalog(entries=(CatalogEntry(entry_id, entry.spec),))
+    except ValueError as exc:
+        raise CatalogFileError(str(exc)) from exc
+    return entry
+
+
+def read_entry(catalog_path: Path | str, entry_id: str) -> FileEntry:
+    """One entry, checked and ready to review; approved or not."""
+    path = Path(catalog_path)
+    return _find_valid(_read(path), path, entry_id)
+
+
+def approve_entry(
+    catalog_path: Path | str,
+    entry_id: str,
+    *,
+    by: str,
+    reviewed_hash: str | None = None,
+) -> FileEntry:
+    """Record that ``by`` approved an entry exactly as it is in the file now.
+
+    Pass the reviewed entry's ``content_hash()`` as ``reviewed_hash`` to refuse if
+    the file changed since the approver looked at it.
+    """
+    catalog_path = Path(catalog_path)
+    if not by.strip():
+        raise CatalogFileError("an approval needs the approver's name")
+    data = _read(catalog_path)
+    entry = _find_valid(data, catalog_path, entry_id)
+    if reviewed_hash not in (None, entry.content_hash()):
+        raise CatalogFileError(f"{entry_id!r} changed while you were reviewing it")
     entry.approval = Approval(
         by=by.strip(), at=datetime.now(UTC), hash=entry.content_hash()
     )
@@ -188,7 +242,10 @@ def approve_entry(catalog_path: Path | str, entry_id: str, *, by: str) -> FileEn
 
 
 def load_catalog_file(
-    path: Path | str, *, selector: Selector | None = None
+    path: Path | str,
+    *,
+    selector: Selector | None = None,
+    fallback: str | None = None,
 ) -> SubgraphCatalog:
     """The approved entries of a catalog file, for ``approved_catalog``.
 
@@ -208,10 +265,16 @@ def load_catalog_file(
         )
     if not approved:
         raise CatalogFileError(f"{path} has no approved entries")
-    return SubgraphCatalog(
-        entries=tuple(
-            CatalogEntry(e.entry_id, e.spec, e.description, tuple(e.keywords))
-            for e in approved
-        ),
-        selector=selector,
-    )
+    try:
+        return SubgraphCatalog(
+            entries=tuple(
+                CatalogEntry(e.entry_id, e.spec, e.description, tuple(e.keywords))
+                for e in approved
+            ),
+            selector=selector,
+            fallback=fallback,
+        )
+    except CatalogSelectionError:
+        raise  # a fallback that isn't in the file
+    except ValueError as exc:
+        raise CatalogFileError(f"{path}: {exc}") from exc
