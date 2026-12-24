@@ -103,6 +103,45 @@ def test_only_a_clear_yes_runs_a_protected_step(tmp_path, event) -> None:
     assert till.paid == ["7"]
 
 
+@pytest.mark.parametrize(("answer", "paid"), [("refund", ["7"]), ("stop", [])])
+def test_naming_a_route_is_a_clear_answer(tmp_path, answer, paid) -> None:
+    def reduce(nid: str) -> dict:
+        params = {"strategy": "concat", "input_keys": ["ok"], "output_key": nid}
+        return {
+            "id": nid,
+            "kind": "reduce",
+            "inputs": ["ok"],
+            "outputs": [nid],
+            "params": params,
+        }
+
+    pick = {
+        "id": "pick",
+        "kind": "branch",
+        "inputs": ["ok"],
+        "params": {"decision_key": "ok", "branches": ["refund", "stop"]},
+    }
+    spec = _spec(
+        ("START", "ok"),
+        ("ok", "pick"),
+        ("pick", "refund"),
+        ("pick", "stop"),
+        ("refund", "END"),
+        ("stop", "END"),
+        nodes=(WAIT, pick, REFUND, reduce("stop")),
+    )
+    till = Till()
+    engine = _shop(till, tmp_path)
+    run_id = engine.run("p", fixed_spec=spec).run_id
+
+    for unclear in (True, "maybe", {}):
+        result = engine.resume(run_id, unclear)
+        assert (result.status, till.paid) == ("resume_failed", [])
+        assert "'refund', 'stop'" in result.response
+    assert engine.resume(run_id, answer).ok
+    assert till.paid == paid
+
+
 def test_a_wait_before_nothing_protected_takes_any_event(tmp_path) -> None:
     hook = {**WAIT, "id": "hook", "outputs": ["hook"]}
     spec = _spec(

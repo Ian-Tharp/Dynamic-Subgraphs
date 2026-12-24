@@ -507,12 +507,39 @@ def _protected_nodes(spec: GraphSpec, policy: ExecutionPolicy) -> set[str]:
     }
 
 
-def waits_needing_a_yes(spec: GraphSpec, policy: ExecutionPolicy) -> frozenset[str]:
-    """Waits that a protected node can follow without another wait in between."""
-    waits = {n.id for n in spec.nodes if n.kind == NodeKind.WAIT_FOR_EVENT}
+def waits_needing_a_yes(
+    spec: GraphSpec, policy: ExecutionPolicy
+) -> dict[str, frozenset[str]]:
+    """Waits that a protected node can follow without another wait in between.
+
+    Each maps to the answers that count as a clear choice besides yes and no. That
+    is empty, unless a branch picks its route from the answer itself: then naming a
+    route is the choice, and a plain yes names none.
+    """
+    waits = {n.id: n for n in spec.nodes if n.kind == NodeKind.WAIT_FOR_EVENT}
     adj = _adjacency(spec, {n.id for n in spec.nodes})
     protected = _protected_nodes(spec, policy)
-    return frozenset(w for w in waits if protected & _reachable(adj, w, blocked=waits))
+    out: dict[str, frozenset[str]] = {}
+    for wid, wait in waits.items():
+        if not protected & _reachable(adj, wid, blocked=set(waits)):
+            continue
+        # Only if no other node can write the key the branch reads. Otherwise it
+        # could follow a value the person never gave.
+        deciding = {
+            n.id: frozenset(map(str, n.params.get("branches") or ()))
+            for n in spec.nodes
+            if n.kind == NodeKind.BRANCH
+            and n.params.get("decision_key") == wait.result_key
+            and not any(_may_read(n, o) for o in spec.nodes if o.id != wid)
+        }
+        blocked = set(waits) | set(deciding)
+        if protected & _reachable(adj, wid, blocked=blocked):
+            out[wid] = frozenset()  # also reachable without the branch
+        else:
+            reached = _reachable(adj, wid, blocked=set(waits))
+            arms = [routes for nid, routes in deciding.items() if nid in reached]
+            out[wid] = frozenset.intersection(*arms)
+    return out
 
 
 def _gate_data_flow(spec: GraphSpec, policy: ExecutionPolicy) -> GateDecision:
