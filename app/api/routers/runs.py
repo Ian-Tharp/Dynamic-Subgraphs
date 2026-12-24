@@ -272,17 +272,19 @@ def resume_run(
         job = ctx.jobs.get(run_id)
         if job is not None and not job.is_terminal():
             raise Conflict(f"run {run_id!r} is still running")
-        result = supervisor.resume(run_id, event=body.event)
+        result = supervisor.resume(run_id, event=body.event, step=body.step)
         # Keep the job store's view current: the original job completed with a
         # terminal PAUSED result, and without this update GET /runs/{id} would
         # keep reporting "paused" forever after a successful resume — driving
         # pollers to re-post the event.
-        if job is not None and result.status in {"ok", "paused"}:
-            job.complete(
-                result=result,
-                state=JobState.OK if result.status == "ok" else JobState.PAUSED,
-            )
-    status_code = 200 if result.status in {"ok", "paused"} else 409
+        done = {
+            "ok": JobState.OK,
+            "paused": JobState.PAUSED,
+            "rejected": JobState.FAILED,
+        }
+        if job is not None and result.status in done:
+            job.complete(result=result, state=done[result.status])
+    status_code = 200 if result.status in done else 409
     return JSONResponse(status_code=status_code, content=run_result_payload(result))
 
 

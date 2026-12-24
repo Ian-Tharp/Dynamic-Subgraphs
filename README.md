@@ -5,19 +5,39 @@
 [![CI](https://github.com/Ian-Tharp/Dynamic-Subgraphs/actions/workflows/ci.yml/badge.svg)](https://github.com/Ian-Tharp/Dynamic-Subgraphs/actions/workflows/ci.yml)
 [![Typed](https://img.shields.io/badge/typed-py.typed-blue.svg)](https://peps.python.org/pep-0561/)
 
-A governed runtime for LLM-generated workflows. A stable `Supervisor` turns a prompt
-into a **validated plan** — data, never executable code — then compiles and runs it as
-a **transient** LangGraph workflow over a bounded, allowlisted vocabulary of node kinds.
-Recording is **opt-in**: when enabled, each run is captured as a replayable, diffable,
-cost-attributed artifact under `runs/<run_id>/` — the public SDK defaults to in-memory
-execution and writes no files.
+**AI drafts a workflow, a human approves it, then it runs repeatedly within limits.**
 
-What that buys you over a free-form agent loop: the model proposes the workflow but
-never executes arbitrary code; the compiler only instantiates registry-approved node
-kinds; recursion is depth- and budget-capped; and any run — success or failure — can be
-recorded for inspection and replay. LangGraph types stay behind the `compiler/` and
-`runtime/` boundaries. Optional thin layers expose the supervisor over HTTP (FastAPI)
-and over the Model Context Protocol, so any MCP-capable agent can call governed runs.
+1. **Draft.** A model turns a request into a plan. The plan is data, never code, and
+   can only use the step types and tools you allow.
+2. **Approve.** Take a run that worked, edit it, and put your name on it. The
+   approval covers that exact version; any edit cancels it.
+3. **Repeat.** From then on the engine only runs approved workflows, and refuses a
+   request that doesn't match one. Every run stays inside your budget and tool rules, can stop for a
+   person before a risky step, and returns a receipt you can check its files against.
+
+```python
+result = engine.run("Summarize the March incident report")          # 1. draft
+```
+
+```bash
+# 2. approve (needs recording=True on the engine)
+python -m dynamic_subgraphs promote runs/<run_id> --catalog catalog.json --id summary \
+    --keyword summarize
+# edit catalog.json: put {prompt} where each new request belongs
+python -m dynamic_subgraphs approve summary --catalog catalog.json --by "Dana Lee"
+```
+
+```python
+# from dynamic_subgraphs.governance import load_catalog_file
+policy = ExecutionPolicy(approved_catalog=load_catalog_file("catalog.json"))
+engine = DynamicSubgraphs(EngineConfig(model=model, policy=policy))
+engine.run("Summarize the April incident report")                   # 3. repeat
+```
+
+Step 2 is optional: without a catalog, the engine plans each request from scratch
+under the same limits. Under the hood, each plan compiles to a temporary LangGraph
+workflow. Recording is opt-in, and the SDK writes no files by default. Optional
+layers expose the engine over HTTP (FastAPI) and the Model Context Protocol.
 
 ## What can it build?
 
@@ -163,9 +183,11 @@ what a free-form agent loop can't give you.
 
 ### When (not) to reach for it
 
-Dynamic Subgraphs earns its keep when **the shape of the work varies per input *and*
-you need the run governed and auditable**. Use it when:
+Dynamic Subgraphs earns its keep when **you need the run governed and auditable**,
+and either the shape of the work varies per input or you'd rather review a drafted
+workflow than write one. Use it when:
 
+- You repeat a task and want a person to sign off on exactly how it's done.
 - The workflow can't be enumerated ahead of time — the right nodes/edges depend on
   the request (heterogeneous intake, branching investigations, data-dependent
   recursion whose depth isn't known until runtime).
@@ -261,8 +283,8 @@ engine = DynamicSubgraphs(EngineConfig(model=Model.lmstudio("google/gemma-3-27b"
 engine = DynamicSubgraphs(EngineConfig(model=Model.ollama("llama3.1")))
 
 result = engine.run("Compare two sources on X and recommend one.")
-result.response      # synthesized answer text
-result.values        # {output_key: value, ...}
+result.response      # one line on how the run went, or what it waits for
+result.values        # the answer: {output_key: value, ...}
 result.plan          # the generated GraphSpec
 result.artifacts     # {filename: Path} (populated only when recording is on)
 result.usage         # exact TokenUsage: input/output/total + per-model breakdown
@@ -366,7 +388,7 @@ policy = ExecutionPolicy(
     state_changing_classes=frozenset({"state_changing"}),  # needs a gate node upstream
     max_cost_usd=0.05,
     cost_model=CostModel(prices={"gpt-5.4-nano": ModelPrice(0.20, 1.25)}),
-    # approved_catalog=SubgraphCatalog(...)  # governed routing: select, never synthesize
+    # approved_catalog=load_catalog_file("catalog.json"),  # only run approved workflows
 )
 r = engine.run("...")
 r.status                # "policy_denied" if the plan breaks a rule or the budget
@@ -375,6 +397,42 @@ verify_receipt(r.receipt, f"runs/{r.receipt.recorder_run_id}", policy=policy).ok
 ```
 
 See [`docs/governance.md`](./docs/governance.md).
+
+### Your own tools, including MCP servers
+
+A plan can only call the built-in tools and ones you register. Pass functions, LangChain tools, or the
+tools of an MCP server:
+
+```python
+from langgraph.checkpoint.memory import MemorySaver
+from dynamic_subgraphs import (
+    DynamicSubgraphs, EngineConfig, ExecutionPolicy, Model, load_mcp_tools,
+)
+
+def find_customer(email: str) -> dict:
+    """Look up a customer by email."""
+    return crm.get(email)
+
+engine = DynamicSubgraphs(EngineConfig(
+    model=Model("openai", "gpt-5.4-nano"),
+    tools=[find_customer, *load_mcp_tools("https://billing.example/mcp", only=["issue_refund"])],
+    checkpointer=MemorySaver(), recording=True,      # needed to pause and resume
+    policy=ExecutionPolicy(
+        tool_classes={"payments": frozenset({"issue_refund"})},
+        state_changing_classes=frozenset({"payments"}),
+        gate_required_classes=frozenset({"payments"}),   # a human approves first
+    ),
+))
+r = engine.run("Refund order 7 for a@b.c")
+if r.status == "paused":                             # nothing refunded yet
+    r = engine.resume(r.run_id, {"approved": True, "by": "dana"})
+    # or: engine.reject(r.run_id, "wrong order")     # ends as "rejected"
+```
+
+The planner sees each tool's docstring and arguments, and a call with wrong
+argument names is rejected before the run starts. Nothing is assumed about side
+effects: **put tools that change things in a class the policy protects**, as above.
+See [`docs/recipes.md`](./docs/recipes.md).
 
 ### Recording (opt-in)
 

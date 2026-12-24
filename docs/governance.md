@@ -50,6 +50,18 @@ Tools are grouped into named classes. Two rules use them:
   tool node may not reach a tool in these classes unless every path between
   them passes a gate node. Node kinds in `state_changing_node_kinds` (for
   example `emit_artifact`) are protected the same way.
+- **Only a clear yes.** When a tool in either kind of class comes next, a paused run
+  continues only with `true` or `{"approved": true}`. `false` or
+  `{"approved": false}` ends it as `rejected`. Any other event is refused and the run
+  stays paused. If a `branch` picks its route from the answer, name the route
+  instead of `true`. A wait with no such tool after it takes any event.
+- **One answer per question.** In a plan with several waits, an approval must name
+  the waiting step: `resume(run_id, {"approved": True}, step="cfo")`. A yes sent
+  twice then can't also answer the next question. A yes that comes after the wait's
+  `timeout_seconds` is refused too; you can still reject the run.
+- **No double runs.** A tool in either kind of class is refused if paths of
+  different lengths can reach it (`protected_node_may_run_twice`), because a node
+  runs once per distinct path length. Use a separate node for each route.
 - **Gate-required classes** (`gate_required_classes`): a tool in these classes
   needs a gate node on every path from START.
 
@@ -63,7 +75,7 @@ rule also follows those reads:
 
 - `llm_call`, `spawn_subagent` and a `parallel_map` of `llm_call` see the whole
   state. Other kinds read only the keys they name (`inputs`, `input_keys`,
-  `content_key`, `decision_key`, `over`, `inputs_from`, `reference_key`).
+  `content_key`, `decision_key`, `over`, `inputs_from`, `reference_key`, the keys in `args_from`).
 - Keys the runtime makes up count too: `<id>_results` and `<id>_event` when a
   `parallel_map` or `wait_for_event` declares no output, and the per-item
   `<key>__<n>` slots a `parallel_map` writes and joins.
@@ -185,7 +197,9 @@ execution to a closed set of reviewed GraphSpecs. In this mode:
 - the `catalog` gate refuses any plan that isn't a filled entry. This includes
   a `fixed_spec`, a replayed spec, and a child plan.
 
-Entries are templates. Any string in a node's params may contain `{prompt}`.
+Entries are templates. The free-text params (`instruction`, `task`, `sub_goal` and
+the values in `args`) may contain `{prompt}`. Anywhere else it raises, so a request
+can't choose the tool or the model.
 Matching treats `{prompt}` as a wildcard that must have the **same** value
 everywhere it appears, so a plan matches only if it is the template filled with
 one prompt. `budget` (the host clamps it anyway), `goal`, `rationale` and
@@ -201,14 +215,55 @@ catalog = SubgraphCatalog(
         CatalogEntry("summarize", summarize_spec, "Summarize a document", ("summarize",)),
         CatalogEntry("claims_triage", triage_spec, "Triage a claim", ("claim", "triage")),
     ),
-    # Optional. The default is a token-free keyword selector (first entry on no hit).
+    # Optional. The default is a token-free keyword selector.
     # selector=build_llm_catalog_selector(chat_model),
+    # Optional. Runs when no entry, or more than one, matches. The default is to refuse.
+    # fallback="summarize",
 )
 engine = DynamicSubgraphs(EngineConfig(policy=ExecutionPolicy(approved_catalog=catalog), ...))
 ```
 
 `build_llm_catalog_selector(chat_model)` lets a model choose. It can only
 answer with a catalog id; any other answer fails the run as `plan_failed`.
+
+A request that matches no entry, or several equally well, also ends as
+`plan_failed`. Nothing runs. The order of the entries never matters.
+
+### From a good run to an approved workflow
+
+You don't have to write the entries by hand. Keep them in a JSON file and fill it
+from recorded runs:
+
+```bash
+python -m dynamic_subgraphs promote runs/<run_id> --catalog catalog.json --id summary \
+    --description "Summarize an incident report" --keyword summarize
+python -m dynamic_subgraphs approve summary --catalog catalog.json --by "Dana Lee"
+```
+
+```python
+from dynamic_subgraphs.governance import load_catalog_file
+
+ExecutionPolicy(approved_catalog=load_catalog_file("catalog.json"))
+```
+
+- **`promote`** copies the plan of a run made with `recording=True` into the file as
+  a draft. It refuses a run that failed, or whose files don't match its receipt.
+- **Edit the draft.** Text that repeats the run's prompt word for word becomes
+  `{prompt}`. Planners often rephrase the prompt, so look for names, ids and
+  dates left over from the first run. They stay in the file, and the workflow would
+  use them every time. `promote` and `approve` warn if there is no `{prompt}` at all.
+- **`approve`** checks the plan, then shows its steps in order and which tools run
+  without waiting for approval. If you confirm, it stores who approved it, when, and
+  a hash of the id, description, keywords and plan. `--yes` skips the question.
+- **`load_catalog_file`** loads approved entries only. If one was edited after its
+  approval, loading raises until someone approves it again. A running engine keeps the
+  catalog it loaded, so restart it after you withdraw an approval.
+
+An approval is a record, not a signature. Anyone who can write the file can approve
+an entry under any name, so keep it in version control and require review for changes.
+
+The default selector only looks for keywords, so "don't refund order 7" still picks
+a workflow with the keyword `refund`. Put an approval step before anything risky.
 
 ## 4. Provenance receipt
 

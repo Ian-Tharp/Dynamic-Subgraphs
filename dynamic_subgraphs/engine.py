@@ -15,7 +15,7 @@ models used for its subsequent node calls.
 
     engine = DynamicSubgraphs(EngineConfig(model=Model("openai", "gpt-5.4-nano")))
     result = engine.run("Compare two sources on X and recommend one.")
-    print(result.response)      # synthesized answer
+    print(result.values)        # the answer, by output key
     print(result.values)        # {output_key: value}
     print(result.plan.graph_id) # the GraphSpec that was generated
     print(result.artifacts)     # {filename: Path} under runs/<run_id>/
@@ -35,25 +35,29 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from langchain_core.callbacks import UsageMetadataCallbackHandler
+from langchain_core.tools import BaseTool
 
 from app.assembly import RunConfig, build_supervisor
 from app.governance import CostModel, ProvenanceReceipt, build_receipt, policy_hash
 from app.models import GraphSpec
 from app.policy import ExecutionPolicy
 from app.recording import FileRecorder, NullRecorder
+from app.registry import DEFAULT_TOOLS
 from app.runtime import (
     CollectingArtifactSink,
     ModelRef,
     ProviderRegistry,
     default_model_providers,
 )
+from app.runtime.host_tools import resolve_host_tools
+from app.supervisor import Supervisor, SupervisorResult
 from dynamic_subgraphs.eval.types import (
     EvalContext,
     EvalGate,
@@ -432,6 +436,12 @@ class EngineConfig:
     eval_gate: EvalGate | None = None
     # Default benchmark tags applied to every run; per-call run() kwargs win.
     eval_tags: EvalTags | None = None
+    # Your own tools, added to the built-in ones for `tool_call` nodes. A plain
+    # function needs type hints and a docstring: the planner sees both, and the
+    # arguments of every planned call are checked before the run starts. LangChain
+    # tools work too, including the ones `load_mcp_tools` returns. Real calls
+    # happen only with planner="llm"; the mock planner echoes them.
+    tools: Sequence[Callable[..., Any] | BaseTool] = ()
 
     def model_selection(self) -> ModelSelection:
         """The per-role `ModelSelection` this config resolves to."""
@@ -498,6 +508,19 @@ class DynamicSubgraphs:
         self._cost_model = _pricing_cost_model(config.policy, config.pricing)
         self._max_plan_attempts = config.max_plan_attempts
         self._planner_guidance = config.planner_guidance
+        self._tools = resolve_host_tools(config.tools)
+        classes = (config.policy or ExecutionPolicy()).tool_classes
+        unknown = {t for names in classes.values() for t in names} - (
+            DEFAULT_TOOLS | self._tools.keys()
+        )
+        if unknown:
+            # A misspelled name would leave the real tool unprotected.
+            raise ValueError(
+                f"policy.tool_classes names tools this engine doesn't have: "
+                f"{', '.join(sorted(unknown))}"
+            )
+        # Models and recording of runs paused in this process, for `resume`.
+        self._paused: dict[str, tuple[RunConfig, Recording]] = {}
 
     @property
     def config(self) -> EngineConfig:
@@ -577,6 +600,75 @@ class DynamicSubgraphs:
         if fixed_spec is not None:
             config = replace(config, fixed_spec=fixed_spec)
         run_id = run_id or f"run-{uuid.uuid4().hex[:12]}"
+        recording = self._recording if record is None else Recording.coerce(record)
+        run_result, result, recorder = self._execute(
+            run_id, config, recording, lambda s: s.run(prompt, run_id=run_id)
+        )
+        if result is None:
+            return run_result
+        return replace(
+            run_result,
+            eval=self._score(
+                run_result=run_result,
+                supervisor_result=result,
+                config=config,
+                recorder=recorder,
+                prompt=prompt,
+                task_id=task_id,
+                origin=origin,
+                reference=reference,
+            ),
+        )
+
+    def resume(self, run_id: str, event: Any, *, step: str | None = None) -> RunResult:
+        """Continue a run that paused at a `wait_for_event` node, e.g. an approval.
+
+        `event` becomes that node's output, so later nodes can read it. `False` or
+        `{"approved": False}` refuses: the run ends as `rejected` and no later node
+        runs (see `reject`). If a step the policy protects comes next, only `True` or
+        `{"approved": True}` continues; any other event gets `resume_failed` and the
+        run stays paused. The recorded plan is checked against the current policy
+        again, and must not have changed.
+
+        `step` is the id of the `wait_for_event` node you are answering. In a plan
+        with several, an approval must name it, so that a yes sent twice can't also
+        answer the next question. The pause message says which step is waiting.
+
+        Only one resume of a run goes ahead at a time in this process; a second one
+        gets `resume_failed`. Across processes, that is up to you.
+
+        Needs `EngineConfig.checkpointer` and a recording that includes the spec
+        (e.g. `Recording.replayable()`). A run paused by another process resumes
+        with this engine's models and recording, not that run's overrides. `usage`
+        and `cost` cover the resumed part only, and it is not scored. Failures
+        don't raise: check `.status` (`resume_failed`, `policy_denied`).
+        """
+        config, recording = self._paused.get(
+            run_id, (self._defaults.to_run_config(self._planner), self._recording)
+        )
+        run_result, _, _ = self._execute(
+            run_id,
+            config,
+            recording,
+            lambda s: s.resume(run_id, event=event, step=step),
+        )
+        return run_result
+
+    def reject(self, run_id: str, reason: str = "") -> RunResult:
+        """Refuse a paused run: it ends as `rejected` and no later node runs."""
+        return self.resume(run_id, {"approved": False, "reason": reason})
+
+    def _execute(
+        self,
+        run_id: str,
+        config: RunConfig,
+        policy: Recording,
+        call: Callable[[Supervisor], SupervisorResult],
+    ) -> tuple[RunResult, SupervisorResult | None, Any]:
+        """Build a supervisor, make one `call` on it, and account for the usage.
+
+        The supervisor result is None when the call raised.
+        """
         started_at = datetime.now(UTC)
 
         # Recording is opt-in and granular. By default (none) the engine
@@ -584,7 +676,6 @@ class DynamicSubgraphs:
         # `records_anything()` decides FileRecorder (with a filename filter)
         # vs NullRecorder; `emits()` decides whether emit_artifact node
         # outputs hit disk (FileArtifactSink) or stay in memory.
-        policy = self._recording if record is None else Recording.coerce(record)
         if policy.records_anything():
             recorder: Any = FileRecorder(
                 root_dir=Path(self._runs_dir),
@@ -618,8 +709,9 @@ class DynamicSubgraphs:
                 max_plan_attempts=self._max_plan_attempts,
                 planner_guidance=self._planner_guidance,
                 cost_model=self._cost_model,
+                tools=self._tools,
             )
-            result = supervisor.run(prompt, run_id=run_id)
+            result = call(supervisor)
         except Exception as exc:
             receipt = None
             try:
@@ -632,7 +724,7 @@ class DynamicSubgraphs:
                 )
             except Exception:  # a receipt problem never masks the real failure
                 logger.warning("failed to build receipt for %r", run_id, exc_info=True)
-            return RunResult(
+            failed = RunResult(
                 run_id=run_id,
                 receipt=receipt,
                 status="engine_failed",
@@ -647,6 +739,7 @@ class DynamicSubgraphs:
                 usage=TokenUsage.from_handler(usage_handler),
                 cost=None,
             )
+            return failed, None, recorder
 
         usage = TokenUsage.from_handler(usage_handler)
         cost = _compute_cost(usage, self._pricing)
@@ -667,19 +760,11 @@ class DynamicSubgraphs:
             usage=usage,
             cost=cost,
         )
-        return replace(
-            run_result,
-            eval=self._score(
-                run_result=run_result,
-                supervisor_result=result,
-                config=config,
-                recorder=recorder,
-                prompt=prompt,
-                task_id=task_id,
-                origin=origin,
-                reference=reference,
-            ),
-        )
+        if run_result.status == "paused":
+            self._paused[run_id] = (config, policy)
+        elif run_result.status != "resume_failed":
+            self._paused.pop(run_id, None)
+        return run_result, result, recorder
 
     def _score(
         self,

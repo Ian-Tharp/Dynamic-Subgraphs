@@ -1,7 +1,7 @@
 """Dynamic Subgraphs — public SDK.
 
-A governed dynamic-graph runtime: plan, validate, and run transient LangGraph
-workflows from a bounded node registry, with full run recording. This package
+AI drafts a workflow, a human approves it, then it runs repeatedly within limits.
+Plans are validated data, run as transient LangGraph workflows. This package
 is the importable facade; the engine implementation currently lives under the
 `app` namespace and is re-exported here.
 
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from app.policy import ExecutionPolicy
 from app.runtime import ModelRef
+from app.runtime.host_tools import load_mcp_tools
 from dynamic_subgraphs.bench import (
     ARMS,
     ArmRunRow,
@@ -125,6 +126,7 @@ __all__ = [
     "build_deterministic_eval_gate",
     "check_plan_policy",
     "fill_spec",
+    "load_mcp_tools",
     "run_benchmark",
     "verify_receipt",
 ]

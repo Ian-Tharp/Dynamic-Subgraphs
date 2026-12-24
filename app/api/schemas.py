@@ -42,6 +42,8 @@ class ChainRequest(BaseModel):
 
 class ResumeRequest(BaseModel):
     event: Any
+    # The wait_for_event node being answered, for a plan with several.
+    step: str | None = None
 
 
 class ReplayRequest(BaseModel):

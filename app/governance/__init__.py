@@ -2,7 +2,8 @@
 and provenance receipts.
 
 Everything here is pure (no I/O, no model calls) except ``verify_receipt``,
-which reads the recorder's files. The supervisor runs the gate after registry
+which reads the recorder's files, and ``catalog_file``, which reads and writes the
+catalog. The supervisor runs the gate after registry
 validation and before compile; see ``docs/governance.md``.
 
 Layering: imports ``app.models``, ``app.policy`` and ``app.registry`` only —
@@ -19,6 +20,13 @@ from app.governance.catalog import (
     build_llm_catalog_selector,
     fill_spec,
     keyword_selector,
+)
+from app.governance.catalog_file import (
+    CatalogFileError,
+    approve_entry,
+    load_catalog_file,
+    promote_run,
+    read_entry,
 )
 from app.governance.cost import (
     CallEstimate,
@@ -57,6 +65,7 @@ __all__ = [
     "RECEIPT_FILENAME",
     "CallEstimate",
     "CatalogEntry",
+    "CatalogFileError",
     "CatalogPlanner",
     "CatalogSelectionError",
     "CostBound",
@@ -72,6 +81,7 @@ __all__ = [
     "ReceiptVerification",
     "SubgraphCatalog",
     "TokenCap",
+    "approve_entry",
     "build_llm_catalog_selector",
     "build_receipt",
     "canonical_json",
@@ -81,9 +91,12 @@ __all__ = [
     "estimate_plan_cost",
     "fill_spec",
     "keyword_selector",
+    "load_catalog_file",
     "plan_hash",
     "policy_decision_events",
     "policy_hash",
+    "promote_run",
+    "read_entry",
     "sha256_hex",
     "trace_digest",
     "verify_receipt",

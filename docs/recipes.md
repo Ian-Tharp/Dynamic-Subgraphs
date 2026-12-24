@@ -235,3 +235,38 @@ engine = DynamicSubgraphs(EngineConfig(
     model=Model("openai", "gpt-5.4-nano"), max_plan_attempts=1,
 ))
 ```
+
+## 12. Use your own tools
+
+**When:** plans should call your code or an MCP server, not just the built-in tools.
+
+```python
+def find_customer(email: str) -> dict:
+    """Look up a customer by email."""
+    return crm.get(email)
+
+mcp_tools = load_mcp_tools("https://billing.example/mcp", only=["list_invoices"])
+engine = DynamicSubgraphs(EngineConfig(
+    model=Model("openai", "gpt-5.4-nano"),
+    tools=[find_customer, *mcp_tools],
+))
+```
+
+- Plain functions need type hints and a docstring; the planner sees both. Sync and
+  async functions and LangChain tools all work.
+- For a local MCP server, pass `mcp.StdioServerParameters(command=..., args=[...])`.
+  Each call opens its own connection, so a stdio server restarts every time.
+- An MCP server's tool names and descriptions go into the planner's prompt. Load
+  only servers you trust, and name the tools you want with `only`.
+- A tool can take an earlier node's output. The plan maps the argument to a state
+  key, which must also be in the node's `inputs`:
+
+```json
+{"id": "invoices", "kind": "tool_call", "inputs": ["customer"], "outputs": ["invoices"],
+ "params": {"tool_name": "list_invoices", "args_from": {"customer": "customer"}}}
+```
+
+- Tools aren't assumed to be safe or unsafe. Put any that change things in a class
+  the policy protects: see [`governance.md`](./governance.md).
+- `planner="mock"` echoes your tools instead of calling them.
+- The MCP server and HTTP API can't be given custom tools yet; use the SDK.

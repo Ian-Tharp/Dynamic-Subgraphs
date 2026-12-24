@@ -8,6 +8,23 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 ## [Unreleased]
 
 ### Added
+- **Turn a good run into an approved workflow.** `python -m dynamic_subgraphs promote`
+  copies a recorded run's plan into a catalog file as a draft, and `approve` records
+  who approved that exact version. `load_catalog_file(path)` loads approved entries
+  only and raises if one was edited after its approval.
+- **Your own tools: `EngineConfig(tools=[...])`.** Pass plain functions (type hints
+  and a docstring required) or LangChain tools, sync or async. The planner sees each
+  tool's description and arguments, and the validator rejects a call with unknown
+  or missing arguments before anything runs. Host policy still narrows them, and
+  mock runs echo them instead of calling them.
+- **MCP servers as tools: `load_mcp_tools(server, only=[...])`** (needs the `mcp`
+  extra) loads a server's tools for `EngineConfig(tools=...)`.
+- **`DynamicSubgraphs.resume(run_id, event)` and `reject(run_id, reason)`.** The SDK
+  could pause a run for approval but not continue it; only the HTTP API and MCP server
+  could.
+- **`tool_call` can use earlier results.** The new `args_from` param maps an argument
+  to a run-state key. Before, a plan could only pass values fixed at planning time.
+  Each key must be in the node's `inputs`, so the data-flow gate sees the read.
 - **MCP server (`python -m app.mcp`, new `mcp` extra).** Exposes governed
   subgraph runs to MCP hosts over stdio or streamable HTTP. Tools:
   `run_subgraph`, `resume_run`, `replay_run`, `server_info`,
@@ -47,7 +64,8 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
   which selects an entry and never writes a new plan. The selector is a
   token-free keyword selector by default, or `build_llm_catalog_selector`. The
   gate refuses any plan that does not match an entry, including fixed specs,
-  replays and child plans.
+  replays and child plans. A request that matches no entry, or several equally well,
+  is refused unless you name a `fallback` entry.
 - **Provenance receipts.** Every `Supervisor.run`/`replay`/`resume` and SDK `run()` —
   including refused, failed and `engine_failed` runs — returns a sealed
   `ProvenanceReceipt` (`RunResult.receipt`, `SupervisorResult.receipt`). It
@@ -67,6 +85,26 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 - `docs/governance.md`.
 
 ### Fixed
+- **An approval now covers exactly what was paused, once.** These also apply to the
+  HTTP API and MCP server.
+  - Resuming with `{"approved": false}` or `false` used to continue the run. It now ends
+    as `rejected`, and no later node runs.
+  - When a step the policy protects comes next, only `true` or `{"approved": true}`
+    continues. Any other answer, such as `"no"` or `{}`, leaves the run paused. If a
+    `branch` picks its route from the answer, name the route instead.
+  - In a plan with several waits, an approval must name its step (`step=`). A yes sent
+    twice used to answer the next approval as well.
+  - A run that waits at two approvals at once can now be resumed, one step at a time.
+  - A wait's `timeout_seconds` is enforced: after it, the run can only be refused.
+  - A run whose recorded plan was edited while it was paused won't resume.
+  - Two resumes at the same time, in one process, no longer both run the next step.
+  - After the wall-clock limit, no new step starts. A step already running may finish.
+  - The policy gate refuses a protected tool that paths of different lengths can reach,
+    because it could run twice (`protected_node_may_run_twice`).
+  - A tool name in `tool_classes` that the SDK engine doesn't have raises `ValueError`.
+    A typo used to leave the real tool unprotected.
+- **Resuming with an empty event no longer leaves the run paused.** `{}` and `None`
+  were dropped before they reached the waiting node.
 - **Receipts now cover the answer.** `verify_receipt` compared only the status in
   `output.json`, so an edited answer still verified. The receipt now lists a
   sha256 for every recorded file and emitted artifact (`file_digests`), and any

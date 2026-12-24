@@ -28,10 +28,10 @@ from app.compiler import GraphCompilationError
 from app.governance import CostModel, check_plan_policy, policy_decision_events
 from app.policy import ExecutionPolicy
 from app.recording import Recorder
-from app.registry import RegistryValidationError, validate_graph_spec
+from app.registry import Registry, RegistryValidationError, validate_graph_spec
 from app.runtime import GraphExecutor
 from app.supervisor.planner import Planner
-from app.supervisor.responses import render_interrupt_label, render_value_summary
+from app.supervisor.responses import render_pause, render_value_summary
 from app.supervisor.state import RunStatus, SupervisorState
 
 # Local aliases sourced from the canonical RunStatus vocabulary (state.py), so the
@@ -105,6 +105,7 @@ def build_supervisor_graph(
     max_plan_attempts: int = 1,
     run_models: Iterable[str] = (),
     cost_model: CostModel | None = None,
+    registry: Registry | None = None,
 ) -> StateGraph:
     """Wire the static supervisor StateGraph with injected dependencies.
 
@@ -122,6 +123,7 @@ def build_supervisor_graph(
     re-plan could fix it). `run_models` are the run's configured model names,
     checked against `policy.allowed_models`. `cost_model` overrides
     `policy.cost_model` for the cost gate (e.g. with role-model routing filled in).
+    `registry` is the vocabulary plans are validated against (default: built-ins).
     """
 
     graph = StateGraph(SupervisorState)
@@ -129,7 +131,9 @@ def build_supervisor_graph(
     graph.add_node("plan", _make_plan_node(planner, policy))
     graph.add_node(
         "validate",
-        _make_validate_node(policy, max_plan_attempts, tuple(run_models), cost_model),
+        _make_validate_node(
+            policy, max_plan_attempts, tuple(run_models), cost_model, registry
+        ),
     )
     graph.add_node("execute", _make_execute_node(executor))
     graph.add_node("record", _make_record_node(recorder))
@@ -224,12 +228,13 @@ def _make_validate_node(
     max_plan_attempts: int = 1,
     run_models: tuple[str, ...] = (),
     cost_model: CostModel | None = None,
+    registry: Registry | None = None,
 ):
     effective_policy = policy or ExecutionPolicy()
 
     def validate(state: SupervisorState) -> SupervisorState:
         try:
-            validated = validate_graph_spec(state["spec"], policy=policy)
+            validated = validate_graph_spec(state["spec"], registry, policy=policy)
         except RegistryValidationError as exc:
             issues = [
                 {
@@ -441,11 +446,8 @@ def _make_respond_node():
                 f"Run completed successfully. Produced {render_value_summary(values)}."
             )
         elif status == RunStatus.PAUSED:
-            label = render_interrupt_label(state["result"].interrupt_payloads)
-            response = (
-                f"Run paused waiting for {label}. "
-                f"Call supervisor.resume(run_id, event=...) to continue."
-            )
+            pause = render_pause(state["validated_spec"], state["result"])
+            response = f"Run paused {pause}"
         elif status in {
             _PLAN_FAILED,
             _VALIDATION_FAILED,

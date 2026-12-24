@@ -58,7 +58,7 @@ Claude Desktop (`claude_desktop_config.json`) or any host using the common
 | Tool | Read-only | What it does |
 |------|-----------|--------------|
 | `run_subgraph` | no | Plan, validate, run, and record a subgraph for `prompt`. Optional `run_id`, `planner`, `provider`, `model`, and per-run limits `max_nodes`, `max_llm_calls`, `max_wall_seconds`. |
-| `resume_run` | no | Feed `event` to a run paused on `wait_for_event`, after the user confirms it (see [Approvals](#approvals)). |
+| `resume_run` | no | Feed `event` to a run paused on `wait_for_event`, after the user confirms it. `step` names the waiting step if the plan has several (see [Approvals](#approvals)). |
 | `replay_run` | no | Re-execute a recorded plan verbatim under a new id (no re-plan; re-validated against the current policy). |
 | `server_info` | yes | The host policy, planner, and model allowlist. |
 | `describe_registry` | yes | Node kinds, tools, and subagents available under the host policy. |
