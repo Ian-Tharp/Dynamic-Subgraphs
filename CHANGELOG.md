@@ -67,6 +67,11 @@ pre-1.0 (`0.x`), the public API may change between minor versions.
 - `docs/governance.md`.
 
 ### Fixed
+- **Receipts now cover the answer.** `verify_receipt` compared only the status in
+  `output.json`, so an edited answer still verified. The receipt now lists a
+  sha256 for every recorded file and emitted artifact (`file_digests`), and any
+  edited, removed or planted file is reported. Older receipts still verify, and
+  `checked` says that their file contents aren't covered.
 - **Cost bound: a pinned `params.model` can no longer lower the bound.** The
   bound priced each LLM node at its planner-written `params.model`, but the
   runners ignore it and call the run's role model. A plan pinned to a cheap

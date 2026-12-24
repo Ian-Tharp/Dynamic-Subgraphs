@@ -229,6 +229,7 @@ is recorded, it's also written to `runs/<run_id>/receipt.json`
 | `model_ids` | configured role models, node-pinned models, models seen in usage |
 | `started_at` / `finished_at` | UTC timestamps |
 | `recorder_run_id` / `trace_digest` | the recorded run and a digest of its `trace.jsonl` |
+| `file_digests` | sha256 of each recorded file (the answer in `output.json`, `prompt.md`, `summary.md`, ...) and each emitted artifact |
 | `receipt_hash` | sha256 over every other field |
 
 All hashes are `sha256:` over canonical JSON (sorted keys, compact).
@@ -250,6 +251,8 @@ assert check.ok, check.problems
 - `trace.jsonl` doesn't digest to `trace_digest`, or its `policy_decision`
   events disagree with `gate_decisions`;
 - `output.json` disagrees with `status`;
+- any recorded file or emitted artifact was edited or removed since the run,
+  including the answer, or a file was added under `artifacts/`;
 - `receipt.json` on disk isn't this receipt;
 - the given policy doesn't hash to `policy_hash`.
 
@@ -282,6 +285,11 @@ calls from before and after the pause.
 
 ## Known limits
 
+- `eval.json` and the run-config sidecar are written after the receipt, so it
+  doesn't cover them. Nested child runs (`<run_id>__sg_*`, `__gl_*`) have no
+  receipt of their own; their results are covered as part of the parent's values.
+- Receipts issued before `file_digests` existed still verify, but `checked` says
+  their file contents aren't covered.
 - Data flow is checked inside one graph. A parent's tool output passed to a
   child through `inputs_from` isn't traced across the boundary, but the child's
   own plan is still gated. In the other direction, a `spawn_subgraph` or

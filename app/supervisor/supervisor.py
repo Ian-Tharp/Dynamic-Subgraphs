@@ -14,6 +14,7 @@ from app.governance import (
     ProvenanceReceipt,
     build_receipt,
     check_plan_policy,
+    digest_files,
     plan_hash,
     policy_decision_events,
     policy_hash,
@@ -161,6 +162,8 @@ class Supervisor:
 
                 for node in spec.nodes:
                     declared.update(node_models(node))
+            record = result.record
+            recorded = record is not None and bool(record.artifacts)
             receipt = build_receipt(
                 run_id=result.run_id,
                 status=str(result.status),
@@ -173,9 +176,10 @@ class Supervisor:
                 model_ids=declared,
                 # Only a record that persisted something can back the receipt
                 # (NullRecorder returns a record with no artifacts).
-                recorder_run_id=(
-                    result.record.run_id
-                    if result.record is not None and result.record.artifacts
+                recorder_run_id=record.run_id if record and recorded else None,
+                file_digests=(
+                    digest_files(record.directory, record.artifacts.values())
+                    if record and recorded
                     else None
                 ),
                 trace_events=exec_result.trace.events if exec_result else None,

@@ -16,6 +16,7 @@ from app.governance import (
     policy_hash,
     verify_receipt,
 )
+from app.models import GraphSpec
 from app.policy import ExecutionPolicy
 from app.supervisor.planner import build_demo_spec
 from dynamic_subgraphs import Artifact, DynamicSubgraphs, EngineConfig, Recording
@@ -167,6 +168,105 @@ def test_swapping_receipt_json_on_disk_is_detected(recorded) -> None:
     assert any("receipt.json on disk differs" in p for p in problems) or any(
         "fails its own hash" in p for p in problems
     )
+
+
+def test_editing_the_recorded_answer_is_detected(recorded) -> None:
+    result, run_dir, _ = recorded
+    path = run_dir / "output.json"
+    output = json.loads(path.read_text(encoding="utf-8"))
+    output["values"]["final_answer"] = "Approve the wire transfer."
+    path.write_text(json.dumps(output), encoding="utf-8")
+
+    verification = verify_receipt(result.receipt, run_dir)
+
+    assert verification.problems == (
+        "file changed: output.json differs from the receipt",
+    )
+
+
+@pytest.mark.parametrize("name", ["summary.md", "prompt.md", "graph.mmd"])
+def test_editing_or_deleting_any_recorded_file_is_detected(recorded, name) -> None:
+    result, run_dir, _ = recorded
+
+    (run_dir / name).write_text("forged", encoding="utf-8")
+    assert any(name in p for p in verify_receipt(result.receipt, run_dir).problems)
+
+    (run_dir / name).unlink()
+    assert any("missing" in p for p in verify_receipt(result.receipt, run_dir).problems)
+
+
+def test_emitted_artifacts_are_covered(tmp_path: Path) -> None:
+    spec = GraphSpec.model_validate(
+        {
+            "graph_id": "emit",
+            "goal": "write a report",
+            "rationale": "test",
+            "nodes": [
+                {
+                    "id": "write",
+                    "kind": "llm_call",
+                    "outputs": ["text"],
+                    "params": {"instruction": "write"},
+                },
+                {
+                    "id": "emit",
+                    "kind": "emit_artifact",
+                    "inputs": ["text"],
+                    "outputs": ["ref"],
+                    "params": {
+                        "artifact_type": "report",
+                        "name": "memo",
+                        "content_key": "text",
+                    },
+                },
+            ],
+            "edges": [
+                {"from": "START", "to": "write"},
+                {"from": "write", "to": "emit"},
+                {"from": "emit", "to": "END"},
+            ],
+        }
+    )
+    result = _engine(tmp_path).run("p", run_id="emit1", fixed_spec=spec)
+    run_dir = tmp_path / "emit1"
+    assert verify_receipt(result.receipt, run_dir).ok
+
+    extra = run_dir / "artifacts" / "planted.md"
+    extra.write_text("planted", encoding="utf-8")
+    assert "file added: artifacts/planted.md is not listed on the receipt" in (
+        verify_receipt(result.receipt, run_dir).problems
+    )
+    extra.unlink()
+
+    (run_dir / "artifacts" / "memo.md").write_text("forged", encoding="utf-8")
+    assert "file changed: artifacts/memo.md differs from the receipt" in (
+        verify_receipt(result.receipt, run_dir).problems
+    )
+
+
+def test_receipt_cannot_point_verification_outside_the_run_dir(recorded) -> None:
+    result, run_dir, _ = recorded
+    outside = run_dir.parent / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    names = {"../outside.txt": "sha256:0", str(outside): "sha256:0"}
+    forged = result.receipt.model_copy(update={"file_digests": names}).sealed()
+
+    problems = verify_receipt(forged, run_dir).problems
+
+    assert sum("is gone" in p for p in problems) == 2
+
+
+def test_receipt_from_before_file_digests_still_verifies(recorded) -> None:
+    result, run_dir, _ = recorded
+    old = result.receipt.model_copy(update={"file_digests": None}).sealed()
+    stored = old.model_dump(mode="json")
+    del stored["file_digests"]  # as written by the earlier version
+    (run_dir / "receipt.json").write_text(json.dumps(stored), encoding="utf-8")
+
+    verification = verify_receipt(stored, run_dir)
+
+    assert verification.ok, verification.problems
+    assert any("not covered" in c for c in verification.checked)
 
 
 def test_wrong_policy_is_detected(recorded) -> None:

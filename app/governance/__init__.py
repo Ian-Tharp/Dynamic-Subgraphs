@@ -46,6 +46,7 @@ from app.governance.receipt import (
     ProvenanceReceipt,
     ReceiptVerification,
     build_receipt,
+    digest_files,
     policy_decision_events,
     verify_receipt,
 )
@@ -75,6 +76,7 @@ __all__ = [
     "build_receipt",
     "canonical_json",
     "check_plan_policy",
+    "digest_files",
     "enforce_plan_policy",
     "estimate_plan_cost",
     "fill_spec",
